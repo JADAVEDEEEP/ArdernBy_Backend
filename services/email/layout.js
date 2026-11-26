@@ -203,7 +203,7 @@ const renderEmail = ({ preheader = "", heading, intro = "", blocks = [], cta = n
     `<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background:${COLORS.card};">` +
     // header
     `<tr><td align="center" style="padding:32px 24px 24px 24px;border-bottom:1px solid ${COLORS.line};">` +
-    `<a href="${esc(link.home())}" style="font-family:${FONT};font-size:24px;font-weight:800;letter-spacing:8px;color:${COLORS.ink};text-decoration:none;">KOVENIK</a>` +
+    `<a href="${esc(link.home())}" style="text-decoration:none;"><img src="${esc(siteUrl())}/kovenik-wordmark.png" alt="KOVENIK" height="64" style="display:block;margin:0 auto;height:64px;width:auto;border:0;outline:none;text-decoration:none;"></a>` +
     `<div style="width:24px;height:2px;background:${COLORS.accent};margin:12px auto 0 auto;font-size:0;line-height:0;">&nbsp;</div>` +
     `</td></tr>` +
     // body
@@ -219,7 +219,7 @@ const renderEmail = ({ preheader = "", heading, intro = "", blocks = [], cta = n
         `</td></tr></table></td></tr>`) +
     // footer
     `<tr><td align="center" bgcolor="${COLORS.panel}" style="background:${COLORS.panel};padding:24px 24px 28px 24px;font-family:${FONT};font-size:12px;line-height:20px;color:${COLORS.muted};">` +
-    `<div style="font-size:14px;font-weight:800;letter-spacing:5px;color:${COLORS.ink};margin-bottom:10px;">KOVENIK</div>` +
+    `<div style="margin-bottom:10px;"><img src="${esc(siteUrl())}/kovenik-wordmark.png" alt="KOVENIK" height="44" style="display:block;margin:0 auto;height:44px;width:auto;border:0;outline:none;"></div>` +
     `<div style="margin-bottom:10px;">${footerLinks}</div>` +
     `<div>© ${year} KOVENIK. All rights reserved.</div>` +
     `</td></tr></table></td></tr></table></body></html>`;

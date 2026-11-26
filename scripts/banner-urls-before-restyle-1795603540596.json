@@ -1,0 +1,32 @@
+[
+  {
+    "id": "07e3c149-2d4c-4ca2-a26c-a83a3edfb1f2",
+    "name": "EXCLUSIVE OFFERS",
+    "image_url": "https://res.cloudinary.com/dnmpippxo/image/upload/v1795603215/ardenby/banners/d6putnarwvvjtb5yxpr8.jpg",
+    "mobile_image_url": "https://res.cloudinary.com/dnmpippxo/image/upload/v1795603216/ardenby/banners/l6a7bwl1gee7gpvpxk6b.jpg"
+  },
+  {
+    "id": "1c1a152c-21fe-40c6-a983-b877a5262832",
+    "name": "BEST SELLERS",
+    "image_url": "https://res.cloudinary.com/dnmpippxo/image/upload/v1795603219/ardenby/banners/jcgfcdxvtpsrjeva41yd.jpg",
+    "mobile_image_url": "https://res.cloudinary.com/dnmpippxo/image/upload/v1795603222/ardenby/banners/ymai7xzbcohaejoykdk0.jpg"
+  },
+  {
+    "id": "51da20e2-4739-494b-bd25-b0e64727b5f7",
+    "name": "PREMIUM STREETWEAR",
+    "image_url": "https://res.cloudinary.com/dnmpippxo/image/upload/v1795603224/ardenby/banners/hp0hhh8lbbl9nxjjxzv5.jpg",
+    "mobile_image_url": "https://res.cloudinary.com/dnmpippxo/image/upload/v1795603227/ardenby/banners/m6csd8q7qn4yeiirx9qp.jpg"
+  },
+  {
+    "id": "545412e1-f725-4479-a6c8-d5944630160f",
+    "name": "LIMITED TIME SALE",
+    "image_url": "https://res.cloudinary.com/dnmpippxo/image/upload/v1795603229/ardenby/banners/q47qiawvt9c7xx1lfnzq.jpg",
+    "mobile_image_url": "https://res.cloudinary.com/dnmpippxo/image/upload/v1795603231/ardenby/banners/fmhqvd08jzkln6ll6xc5.jpg"
+  },
+  {
+    "id": "aa911c59-5813-41e4-82e7-40babca9d83f",
+    "name": "NEW COLLECTION",
+    "image_url": "https://res.cloudinary.com/dnmpippxo/image/upload/v1795603233/ardenby/banners/wojvqvokrpcpjxblvzct.jpg",
+    "mobile_image_url": "https://res.cloudinary.com/dnmpippxo/image/upload/v1795603236/ardenby/banners/ip07sncphrywi9vxwlby.jpg"
+  }
+]
