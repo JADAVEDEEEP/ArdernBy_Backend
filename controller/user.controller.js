@@ -1,5 +1,6 @@
 const userService = require("../services/user.service");
 const { publicMessage } = require("../utils/public-error");
+const { describeError } = require("../utils/safe-log");
 
 // ==========================================
 // GET CURRENT USER
@@ -14,7 +15,7 @@ const getMe = async (req, res) => {
       user,
     });
   } catch (error) {
-    console.error("Get user error:", error.message);
+    console.error("Get user error:", describeError(error));
 
     return res.status(404).json({
       success: false,
@@ -35,6 +36,21 @@ const updateProfile = async (req, res) => {
       gender,
     } = req.body;
 
+    const text = (value, max) =>
+      value == null || (typeof value === "string" && value.length <= max);
+
+    if (
+      !text(fullName, 120) ||
+      !text(phone, 20) ||
+      !text(gender, 30) ||
+      (typeof phone === "string" && phone && !/^[0-9+()\-\s]{7,20}$/.test(phone.trim()))
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Please check your name, phone number and gender.",
+      });
+    }
+
     const user = await userService.updateUserProfile({
       userId: req.user.id,
       fullName,
@@ -48,7 +64,7 @@ const updateProfile = async (req, res) => {
       user,
     });
   } catch (error) {
-    console.error("Update profile error:", error.message);
+    console.error("Update profile error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -75,11 +91,15 @@ const changePassword = async (req, res) => {
       });
     }
 
-    if (newPassword.length < 8) {
+    if (
+      typeof currentPassword !== "string" ||
+      typeof newPassword !== "string" ||
+      currentPassword.length > 128 ||
+      newPassword.length > 128
+    ) {
       return res.status(400).json({
         success: false,
-        message:
-          "New password must be at least 8 characters.",
+        message: "Please check your passwords and try again.",
       });
     }
 
@@ -96,7 +116,7 @@ const changePassword = async (req, res) => {
   } catch (error) {
     console.error(
       "Change password error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(400).json({
@@ -114,6 +134,13 @@ const deleteAccount = async (req, res) => {
   try {
     const { password } = req.body || {};
 
+    if (password != null && (typeof password !== "string" || password.length > 128)) {
+      return res.status(400).json({
+        success: false,
+        message: "Please check your password and try again.",
+      });
+    }
+
     await userService.deleteAccount({
       userId: req.user.id,
       password,
@@ -124,7 +151,7 @@ const deleteAccount = async (req, res) => {
       message: "Account deleted successfully.",
     });
   } catch (error) {
-    console.error("Delete account error:", error.message);
+    console.error("Delete account error:", describeError(error));
 
     return res.status(400).json({
       success: false,

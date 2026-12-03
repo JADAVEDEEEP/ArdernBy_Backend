@@ -50,7 +50,8 @@ test("a valid message is e-mailed to the configured inbox with Reply-To", async 
 test("html in the message is escaped", async () => {
   sent.length = 0;
   await support.submit({ ...good, message: "<img src=x onerror=alert(1)> please help" }, deps());
-  assert.ok(!sent[0].html.includes("<img"));
+  assert.ok(!sent[0].html.includes("<img src=x"));
+  assert.ok(sent[0].html.includes("&lt;img src=x"));
 });
 
 test("no support inbox configured -> 503, nothing sent", async () => {

@@ -15,7 +15,7 @@ const httpError = (message, statusCode = 400) => {
   return error;
 };
 
-const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/;
+const EMAIL = /^[^\s@<>"\'(),;:\\[\]]{1,64}@[^\s@<>"\'(),;:\\[\]]{1,255}\.[^\s@<>"\'(),;:\\[\]]{2,}$/;
 const PHONE = /^[0-9+()\-\s]{7,20}$/;
 
 const text = (label, max, { required = false } = {}) => (value) => {
@@ -205,7 +205,8 @@ const updateSection = async (section, body, userId) => {
   }
 
   const { fields } = SECTIONS[section];
-  const unknown = Object.keys(body).filter((key) => !(key in fields));
+  // Own keys only: `"constructor" in fields` is true through the prototype chain.
+  const unknown = Object.keys(body).filter((key) => !Object.prototype.hasOwnProperty.call(fields, key));
   if (unknown.length) throw httpError(`Unknown setting: ${unknown[0]}.`);
 
   const pool = await poolPromise;

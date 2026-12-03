@@ -4,11 +4,12 @@ const refundRunner = require("../services/refund-runner.service");
 const returnService = require("../services/return.service");
 const cancellationService = require("../services/cancellation.service");
 const { publicMessage } = require("../utils/public-error");
+const { describeError } = require("../utils/safe-log");
 
 const isText = (value) => typeof value === "string" && value.length > 0 && value.length <= 200;
 
 const fail = (res, status, error, fallback) => {
-  console.error("Payment error:", error.message);
+  console.error("Payment error:", describeError(error));
 
   return res.status(status).json({
     success: false,

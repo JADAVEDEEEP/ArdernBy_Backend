@@ -1,6 +1,7 @@
 const returnService = require("../services/return.service");
 const audit = require("../services/audit.service");
 const { publicMessage } = require("../utils/public-error");
+const { describeError } = require("../utils/safe-log");
 
 // Customer side of returns. The caller is always the logged-in customer: the
 // user id comes from the token, never from the request. Refund amounts are never
@@ -8,7 +9,7 @@ const { publicMessage } = require("../utils/public-error");
 
 const fail = (res, error, label) => {
   const status = Number.isInteger(error.statusCode) ? error.statusCode : 500;
-  if (status >= 500) console.error(`${label}:`, error.message);
+  if (status >= 500) console.error(`${label}:`, describeError(error));
 
   return res.status(status).json({
     success: false,

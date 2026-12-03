@@ -6,6 +6,7 @@ const exportService = require("../services/export.service");
 const sessionService = require("../services/session.service");
 const audit = require("../services/audit.service");
 const { publicMessage } = require("../utils/public-error");
+const { describeError } = require("../utils/safe-log");
 
 // Admin + Super Admin operations added in the admin-controls phase. The router
 // (routes/admin.routes.js) has already authenticated the caller and checked the
@@ -14,7 +15,7 @@ const { publicMessage } = require("../utils/public-error");
 
 const fail = (res, error, label) => {
   const status = Number.isInteger(error.statusCode) ? error.statusCode : 500;
-  if (status >= 500) console.error(`${label}:`, error.message);
+  if (status >= 500) console.error(`${label}:`, describeError(error));
 
   return res.status(status).json({
     success: false,

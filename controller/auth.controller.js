@@ -2,12 +2,25 @@ const authService = require("../services/auth.service");
 const { publicMessage } = require("../utils/public-error");
 const sessionService = require("../services/session.service");
 const auditService = require("../services/audit.service");
+const authSession = require("../services/auth-session.service");
+const { passwordProblem } = require("../utils/password-policy");
+const { describeError } = require("../utils/safe-log");
+
+// Cookie mode (the storefront asks with X-Auth-Mode: cookie): the session goes into HttpOnly
+// cookies and the token is NOT put in the response body, so page scripts never see it.
+// Without the header the response is unchanged (API clients, legacy storefront mode).
+const finishSignIn = async (req, res, result) => {
+  if (!result.token || !result.user || !authSession.isCookieMode(req)) return result;
+  const started = await authSession.startSession({ req, res, user: result.user });
+  const { token, ...rest } = result;
+  return { ...rest, session: "cookie", csrfToken: started.csrfToken };
+};
 
 // Body fields must be plain strings: objects/arrays (e.g. {"$ne": ""}) are
 // rejected before they reach the service layer.
 const isString = (value, max = 254) =>
   typeof value === "string" && value.length > 0 && value.length <= max;
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_PATTERN = /^[^\s@<>"\'(),;:\\[\]]+@[^\s@<>"\'(),;:\\[\]]+\.[^\s@<>"\'(),;:\\[\]]+$/;
 const isEmail = (value) => isString(value) && EMAIL_PATTERN.test(value.trim());
 const invalid = (res, message = "Invalid request.") =>
   res.status(400).json({ success: false, message });
@@ -49,7 +62,14 @@ const authenticate = async (req, res) => {
       });
     }
 
-    const result =
+    // Same rule for every address (known or not), so a weak-password error cannot be used to
+    // tell whether an account exists. Returning customers with a very common password reset it.
+    const weak = passwordProblem(password, { email: email.trim().toLowerCase() });
+    if (weak) {
+      return res.status(400).json({ success: false, message: weak });
+    }
+
+    const { _internal, ...result } =
       await authService.authenticate({
         fullName,
         phone,
@@ -57,26 +77,25 @@ const authenticate = async (req, res) => {
         password,
       });
 
-    if (result.isNewUser) {
+    if (_internal?.isNewUser) {
       await auditService.record({
-        actor: { id: result.userId || null, email: result.email || email.trim().toLowerCase(), role: "customer", ip: req.ip || null },
+        actor: { id: _internal.userId || null, email: _internal.email, role: "customer", ip: req.ip || null },
         action: "user.register",
         resourceType: "user",
-        resourceId: result.userId,
-        dedupeKey: `user_register:${result.userId}`,
+        resourceId: _internal.userId,
+        dedupeKey: `user_register:${_internal.userId}`,
       });
     }
 
-    return res.status(
-      result.isNewUser ? 201 : 200
-    ).json({
+    // 200 for everyone: a 201 would reveal that an account was just created.
+    return res.status(200).json({
       success: true,
       ...result,
     });
   } catch (error) {
     console.error(
       "Auth error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(400).json({
@@ -142,20 +161,17 @@ const verifyOTP = async (req, res) => {
       await sessionService.recordLogin({ user: result.user, method: "otp", req });
     }
 
+    const body = await finishSignIn(req, res, result);
+
     return res.status(200).json({
       success: true,
-
-      message:
-        purpose === "password_reset"
-          ? "OTP verified successfully."
-          : "Login successful.",
-
-      ...result,
+      message: result.resetToken ? "OTP verified successfully." : "Login successful.",
+      ...body,
     });
   } catch (error) {
     console.error(
       "OTP verification error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(400).json({
@@ -196,7 +212,7 @@ const forgotPassword = async (req, res) => {
   } catch (error) {
     console.error(
       "Forgot password error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(400).json({
@@ -251,7 +267,7 @@ const resetPassword = async (req, res) => {
   } catch (error) {
     console.error(
       "Reset password error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(400).json({
@@ -305,7 +321,6 @@ const resendOTP = async (req, res) => {
     const result =
       await authService.resendOTP({
         email: email.trim().toLowerCase(),
-        userId,
         purpose,
       });
 
@@ -316,7 +331,7 @@ const resendOTP = async (req, res) => {
   } catch (error) {
     console.error(
       "Resend OTP error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(400).json({
@@ -355,16 +370,17 @@ const googleLogin = async (req, res) => {
       await sessionService.recordLogin({ user: result.user, method: "google", req });
     }
 
+    const body = await finishSignIn(req, res, result);
+
     return res.status(200).json({
       success: true,
-      message:
-        "Google login successful.",
-      ...result,
+      message: "Google login successful.",
+      ...body,
     });
   } catch (error) {
     console.error(
       "Google login error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(401).json({
@@ -378,7 +394,52 @@ const googleLogin = async (req, res) => {
 // EXPORTS
 // ==========================================
 
+// POST /api/auth/refresh: trade the refresh cookie for new cookies (rotation).
+const refresh = async (req, res) => {
+  try {
+    const rotated = await authSession.rotate({ req, res });
+    return res.status(200).json({ success: true, session: "cookie", csrfToken: rotated.csrfToken });
+  } catch (error) {
+    if (error instanceof authSession.RefreshError) {
+      // Cookies stay for a race (another tab just rotated them); anything else ends the session.
+      if (error.code !== "REFRESH_RACE") authSession.clearCookies(res);
+      return res.status(error.status).json({ success: false, code: error.code, message: error.message });
+    }
+    if (error && (error.code === "ER_NO_SUCH_TABLE" || error.errno === 1146)) {
+      return res.status(401).json({ success: false, code: "NO_REFRESH", message: "Session expired. Please sign in again." });
+    }
+    console.error("Refresh error:", error.code || error.message);
+    return res.status(503).json({ success: false, message: "Unable to refresh your session right now." });
+  }
+};
+
+// POST /api/auth/logout: ends this browser's session. Idempotent; works without a session.
+const logout = async (req, res) => {
+  try {
+    await authSession.endSession({ req, res });
+  } catch (error) {
+    console.error("Logout error:", error.code || error.message);
+    authSession.clearCookies(res);
+  }
+  return res.status(200).json({ success: true, message: "Signed out." });
+};
+
+// POST /api/auth/logout-all (signed in): every device, every session.
+const logoutAll = async (req, res) => {
+  try {
+    const result = await sessionService.revokeAll(req.user.id);
+    authSession.clearCookies(res);
+    return res.status(200).json({ success: true, message: "Signed out everywhere.", revoked: Boolean(result.revoked) });
+  } catch (error) {
+    console.error("Logout-all error:", error.code || error.message);
+    return res.status(500).json({ success: false, message: "Something went wrong." });
+  }
+};
+
 module.exports = {
+  refresh,
+  logout,
+  logoutAll,
   authenticate,
   verifyOTP,
   forgotPassword,

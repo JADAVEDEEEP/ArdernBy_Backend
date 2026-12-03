@@ -1,13 +1,14 @@
 const admin = require("../services/newsletter-admin.service");
 const audit = require("../services/audit.service");
 const { publicMessage } = require("../utils/public-error");
+const { describeError } = require("../utils/safe-log");
 
 // Mounted under adminRouter, which already requires a valid session and an admin or superadmin
 // role (re-read from the database on every request). Admin and Super Admin have the same rights here.
 
 const fail = (res, error, label) => {
   const status = Number.isInteger(error.statusCode) ? error.statusCode : 500;
-  if (status >= 500) console.error(`${label}:`, error.message);
+  if (status >= 500) console.error(`${label}:`, describeError(error));
   return res.status(status).json({
     success: false,
     code: error.code || undefined,

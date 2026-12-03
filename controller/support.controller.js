@@ -1,4 +1,5 @@
 const support = require("../services/support.service");
+const { describeError } = require("../utils/safe-log");
 
 // POST /api/support  (public: guests and signed-in customers)
 const createSupportMessage = async (req, res) => {
@@ -11,7 +12,7 @@ const createSupportMessage = async (req, res) => {
     return res.status(201).json({ success: true, message: "Thanks, your message has been sent." });
   } catch (error) {
     const status = error.statusCode || 500;
-    if (!error.statusCode) console.error("Support error:", error.message);
+    if (!error.statusCode) console.error("Support error:", describeError(error));
     return res.status(status).json({
       success: false,
       message: error.statusCode ? error.message : "Something went wrong. Please try again.",

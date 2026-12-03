@@ -11,7 +11,18 @@ const {
   authenticateToken,
 } = require("../middleware/auth.middleware");
 
+const { rateLimit, perUser } = require("../middleware/security.middleware");
+
 const userRouter = express.Router();
+
+// These two check the current password, so a stolen token must not be able to
+// guess it at full speed.
+const passwordGuessLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyFn: perUser,
+  message: "Too many attempts. Please wait a few minutes and try again.",
+});
 
 // Get logged-in user
 userRouter.get(
@@ -31,6 +42,7 @@ userRouter.put(
 userRouter.put(
   "/me/password",
   authenticateToken,
+  passwordGuessLimiter,
   changePassword
 );
 
@@ -38,6 +50,7 @@ userRouter.put(
 userRouter.delete(
   "/me",
   authenticateToken,
+  passwordGuessLimiter,
   deleteAccount
 );
 

@@ -8,6 +8,9 @@ const { getJwtSecret } = require("../config/jwt");
 const sendWelcomeEmail = require("../utils/welcomeEmail");
 const { OAuth2Client } = require("google-auth-library");
 
+const { passwordProblem } = require("../utils/password-policy");
+const { publicUser } = require("../utils/public-user");
+const sessionService = require("./session.service");
 const googleClient = new OAuth2Client(
   process.env.GOOGLE_CLIENT_ID
 );
@@ -228,11 +231,35 @@ const sendOTP = async ({
   // SEND OTP EMAIL
   // ===================================================
 
-  await require("./notification.service").deliver({
-    to: email,
-    template: "account_otp",
-    data: { code: otp, purpose },
-  });
+  // Delivered in the background: whether an address belongs to an account must not be
+  // readable from how long the response takes (an SMTP round trip would give it away).
+  // A failed send is logged WITHOUT the address or the code; the user can request a new code.
+  Promise.resolve()
+    .then(() =>
+      require("./notification.service").deliver({
+        to: email,
+        template: "account_otp",
+        data: { code: otp, purpose },
+      })
+    )
+    .catch((error) => console.error("OTP e-mail failed:", purpose, error.code || error.message));
+};
+
+// One answer for every way a code can be wrong (unknown address, no code, wrong, used,
+// expired, too many tries, inactive account): the response must not say which.
+const OTP_FAILURE = "Invalid or expired code. Please request a new one.";
+const otpFailure = () => new Error(OTP_FAILURE);
+
+// Used for the dummy password check when no account exists, so "no such account" costs
+// the same bcrypt time as "wrong password".
+const DUMMY_HASH = bcrypt.hashSync("kovenik-dummy-password-for-timing", 12);
+
+const AUTH_STEP_RESPONSE = {
+  requiresOTP: true,
+  purpose: "login",
+  message:
+    "If the details are correct, a verification code is on its way to your email. " +
+    "Didn't get one? Check the address and password, continue with Google, or reset your password.",
 };
 
 // =====================================================
@@ -240,6 +267,12 @@ const sendOTP = async ({
 // ONE API → REGISTER OR LOGIN
 // =====================================================
 
+// Login and sign-up are one form, so the answer must not depend on which it was:
+//   * unknown email            -> account created, verification code sent
+//   * known email + right pw   -> login code sent
+//   * known email + wrong pw / Google-only / inactive -> nothing sent
+// ...and the HTTP response is IDENTICAL in all three (same status, body and timing class).
+// `_internal` is for the controller (audit log) and is stripped before it is sent.
 const authenticate = async ({
   fullName,
   phone,
@@ -247,10 +280,6 @@ const authenticate = async ({
   password,
 }) => {
   const user = await findUserByEmail(email);
-
-  // ===================================================
-  // NEW USER
-  // ===================================================
 
   if (!user) {
     const newUser = await createCustomer({
@@ -266,59 +295,22 @@ const authenticate = async ({
       purpose: "email_verification",
     });
 
-    return {
-      userId: newUser.id,
-      email: newUser.email,
-      isNewUser: true,
-      requiresOTP: true,
-      purpose: "email_verification",
-      message:
-        "Account created. OTP sent to your email.",
-    };
+    return { ...AUTH_STEP_RESPONSE, _internal: { isNewUser: true, userId: newUser.id, email: newUser.email } };
   }
 
-  // ===================================================
-  // EXISTING USER
-  // ===================================================
+  // Always spend one bcrypt comparison, whatever the account looks like.
+  const canUsePassword = user.is_active && Boolean(user.password_hash);
+  const passwordMatch = await bcrypt.compare(password, canUsePassword ? user.password_hash : DUMMY_HASH);
 
-  if (!user.is_active) {
-    throw new Error(
-      "Your account is inactive."
-    );
+  if (canUsePassword && passwordMatch) {
+    await sendOTP({
+      userId: user.id,
+      email: user.email,
+      purpose: "login",
+    });
   }
 
-  if (!user.password_hash) {
-    throw new Error(
-      "This account uses Google Login. Please continue with Google."
-    );
-  }
-
-  const passwordMatch = await bcrypt.compare(
-    password,
-    user.password_hash
-  );
-
-  if (!passwordMatch) {
-    throw new Error(
-      "Invalid email or password."
-    );
-  }
-
-  await sendOTP({
-    userId: user.id,
-    email: user.email,
-    purpose: "login",
-  });
-
-  return {
-    userId: user.id,
-    email: user.email,
-    isNewUser: false,
-    requiresOTP: true,
-    purpose: "login",
-    message:
-      "OTP sent to your email.",
-  };
+  return { ...AUTH_STEP_RESPONSE, _internal: { isNewUser: false } };
 };
 
 // =====================================================
@@ -346,7 +338,7 @@ const verifyUserOTP = async ({
       FROM email_otps
       WHERE
         email = ?
-        AND purpose = ?
+        AND purpose IN (?, ?)
         AND used_at IS NULL
       ORDER BY created_at DESC
       LIMIT 1
@@ -354,30 +346,44 @@ const verifyUserOTP = async ({
     [
       email,
       purpose,
+      // The sign-in form is the same for new and returning people, so a "login" code may
+      // actually be the e-mail-verification code of a brand-new account.
+      purpose === "login" ? "email_verification" : purpose,
     ]
   );
 
   const otpRecord = rows[0];
 
   if (!otpRecord) {
-    throw new Error(
-      "OTP not found or already used."
-    );
+    throw otpFailure();
   }
 
-  if (otpRecord.attempts >= 5) {
-    throw new Error(
-      "Too many OTP attempts. Please request a new OTP."
-    );
+  // What the code was issued for (decides "verify the e-mail" below), not what the client said.
+  purpose = otpRecord.purpose;
+
+  // The attempt is counted BEFORE the code is compared, in one atomic statement that
+  // also enforces the limit. Reading the counter first and bumping it after a wrong
+  // guess lets a burst of parallel requests all see "0 attempts" and guess for free.
+  const [claimed] = await pool.execute(
+    `
+      UPDATE email_otps
+      SET attempts = attempts + 1
+      WHERE id = ?
+        AND attempts < 5
+        AND used_at IS NULL
+    `,
+    [otpRecord.id]
+  );
+
+  if (!claimed || claimed.affectedRows === 0) {
+    throw otpFailure();
   }
 
   if (
     new Date(otpRecord.expires_at).getTime() <
     Date.now()
   ) {
-    throw new Error(
-      "OTP has expired."
-    );
+    throw otpFailure();
   }
 
   const valid = verifyOTP(
@@ -386,32 +392,28 @@ const verifyUserOTP = async ({
   );
 
   if (!valid) {
-    await pool.execute(
-      `
-        UPDATE email_otps
-        SET attempts = attempts + 1
-        WHERE id = ?
-      `,
-      [otpRecord.id]
-    );
-
-    throw new Error(
-      "Invalid OTP."
-    );
+    throw otpFailure();
   }
 
   // ===================================================
   // MARK OTP USED
   // ===================================================
 
-  await pool.execute(
+  // Single use, atomically: two parallel requests carrying the same correct code
+  // cannot both succeed.
+  const [consumed] = await pool.execute(
     `
       UPDATE email_otps
       SET used_at = UTC_TIMESTAMP(6)
       WHERE id = ?
+        AND used_at IS NULL
     `,
     [otpRecord.id]
   );
+
+  if (!consumed || consumed.affectedRows === 0) {
+    throw otpFailure();
+  }
 
   // ===================================================
   // MARK EMAIL VERIFIED
@@ -456,16 +458,8 @@ const verifyUserOTP = async ({
 
   const user = userRows[0];
 
-  if (!user) {
-    throw new Error(
-      "User not found."
-    );
-  }
-
-  if (!user.is_active) {
-    throw new Error(
-      "Your account is inactive."
-    );
+  if (!user || !user.is_active) {
+    throw otpFailure();
   }
 
   // ===================================================
@@ -475,16 +469,8 @@ const verifyUserOTP = async ({
 
   if (purpose === "password_reset") {
 
-    if (!user.is_active) {
-      throw new Error(
-        "Your account is inactive."
-      );
-    }
-
     if (user.auth_provider === "google") {
-      throw new Error(
-        "Google accounts cannot use password reset."
-      );
+      throw otpFailure();
     }
 
     const resetToken = jwt.sign(
@@ -535,6 +521,11 @@ const verifyUserOTP = async ({
 // FORGOT PASSWORD — REQUEST OTP
 // =====================================================
 
+const RESET_RESPONSE = {
+  message:
+    "If an account exists with this email, a password reset OTP has been sent.",
+};
+
 const requestPasswordReset = async (email) => {
   const normalizedEmail =
     email.trim().toLowerCase();
@@ -544,48 +535,17 @@ const requestPasswordReset = async (email) => {
       normalizedEmail
     );
 
-  /*
-    IMPORTANT:
-    Do not reveal whether an email exists.
-    This prevents account/email enumeration.
-  */
-
-  if (!user || !user.is_active) {
-    return {
-      message:
-        "If an account exists with this email, a password reset OTP has been sent.",
-    };
+  // The same answer whether or not the address has an account, a password, or is active
+  // (no ids, no flags, no "requiresOTP"): this prevents account enumeration.
+  if (user && user.is_active && user.password_hash && user.auth_provider !== "google") {
+    await sendOTP({
+      userId: user.id,
+      email: user.email,
+      purpose: "password_reset",
+    });
   }
 
-  /*
-    Google accounts don't have a normal password.
-    We still return the same generic message.
-  */
-
-  if (
-    user.auth_provider === "google" ||
-    !user.password_hash
-  ) {
-    return {
-      message:
-        "If an account exists with this email, a password reset OTP has been sent.",
-    };
-  }
-
-  await sendOTP({
-    userId: user.id,
-    email: user.email,
-    purpose: "password_reset",
-  });
-
-  return {
-    userId: user.id,
-    email: user.email,
-    requiresOTP: true,
-    purpose: "password_reset",
-    message:
-      "Password reset OTP sent to your email.",
-  };
+  return { ...RESET_RESPONSE };
 };
 
 // =====================================================
@@ -594,7 +554,6 @@ const requestPasswordReset = async (email) => {
 
 const resendOTP = async ({
   email,
-  userId,
   purpose,
 }) => {
   const normalizedEmail =
@@ -617,41 +576,33 @@ const resendOTP = async ({
       normalizedEmail
     );
 
-  if (!user || !user.is_active) {
-    throw new Error(
-      "Unable to resend OTP."
-    );
-  }
+  // Always the same answer. A code is only sent when it makes sense for this account.
+  const usable =
+    user &&
+    user.is_active &&
+    !(purpose === "password_reset" && (user.auth_provider === "google" || !user.password_hash));
 
-  if (userId && user.id !== userId) {
-    throw new Error(
-      "Invalid OTP request."
-    );
-  }
+  if (usable) {
+    // "login" and "email_verification" are interchangeable for the same sign-in form:
+    // send the kind the account actually needs.
+    const effective =
+      purpose === "password_reset"
+        ? "password_reset"
+        : user.email_verified
+        ? "login"
+        : "email_verification";
 
-  if (
-    purpose === "password_reset" &&
-    (
-      user.auth_provider === "google" ||
-      !user.password_hash
-    )
-  ) {
-    throw new Error(
-      "This account uses Google Login. Please continue with Google."
-    );
+    await sendOTP({
+      userId: user.id,
+      email: user.email,
+      purpose: effective,
+    });
   }
-
-  await sendOTP({
-    userId: user.id,
-    email: user.email,
-    purpose,
-  });
 
   return {
-    email: user.email,
     purpose,
     message:
-      "A new OTP has been sent to your email.",
+      "If the details are correct, a new code has been sent to your email.",
   };
 };
 
@@ -677,10 +628,9 @@ const resetPassword = async ({
     );
   }
 
-  if (newPassword.length < 8) {
-    throw new Error(
-      "New password must be at least 8 characters."
-    );
+  const weakReset = passwordProblem(newPassword);
+  if (weakReset) {
+    throw new Error(weakReset);
   }
 
   let decoded;
@@ -688,7 +638,8 @@ const resetPassword = async ({
   try {
     decoded = jwt.verify(
       resetToken,
-      getJwtSecret()
+      getJwtSecret(),
+      { algorithms: ["HS256"] }
     );
   } catch (error) {
     throw new Error(
@@ -831,6 +782,10 @@ const resetPassword = async ({
     ]
   );
 
+  // Anyone holding a session from before the reset (a thief with the old password,
+  // a stolen token) is signed out. The owner simply signs in again.
+  await sessionService.revokeAll(user.id);
+
   // Security notice. Best effort: never blocks or fails the reset.
   try {
     await require("./notification.service").send({
@@ -856,6 +811,13 @@ const googleLogin = async (credential) => {
     );
   }
 
+  // Without an audience, verifyIdToken accepts a Google ID token issued to ANY app:
+  // a site the victim signed in to could replay it here and become that victim.
+  const googleAudience = String(process.env.GOOGLE_CLIENT_ID || "").trim();
+  if (!googleAudience) {
+    throw new Error("Google sign-in is not available right now.");
+  }
+
   // ===================================================
   // VERIFY GOOGLE ID TOKEN
   // ===================================================
@@ -863,8 +825,7 @@ const googleLogin = async (credential) => {
   const ticket =
     await googleClient.verifyIdToken({
       idToken: credential,
-      audience:
-        process.env.GOOGLE_CLIENT_ID,
+      audience: googleAudience,
     });
 
   const payload =
@@ -1021,7 +982,8 @@ const googleLogin = async (credential) => {
       token:
         generateToken(existingUser),
 
-      user: existingUser,
+      // findUserByEmail also reads the password hash and Google id: never send those.
+      user: publicUser(existingUser),
 
       isNewUser: false,
     };

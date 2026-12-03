@@ -18,7 +18,7 @@ const httpError = (statusCode, message, code) => {
   return error;
 };
 
-const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/;
+const EMAIL = /^[^\s@<>"\'(),;:\\[\]]{1,64}@[^\s@<>"\'(),;:\\[\]]{1,255}\.[^\s@<>"\'(),;:\\[\]]{2,}$/;
 const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 
 const LIMITS = { name: 80, email: 254, orderNumber: 40, subject: 120, message: 2000 };

@@ -1,5 +1,7 @@
 require("dotenv").config();
 
+const { checkProductionConfig } = require("./config/startup-check");
+checkProductionConfig();
 const app = require("./app");
 const { testDatabaseConnection } = require("./config/sql");
 const {
@@ -69,6 +71,14 @@ app.listen(PORT, () => {
       .catch((error) => console.error("COD payout auto-sync failed:", error.message));
   setTimeout(codPayoutSync, 90 * 1000).unref();
   setInterval(codPayoutSync, 5 * 60 * 1000).unref();
+
+  // Expired / revoked refresh-token rows are removed daily (quiet until auth_sessions exists).
+  const purgeSessions = () =>
+    require("./services/auth-session.service")
+      .purgeExpired()
+      .catch((error) => console.error("Session purge failed:", require("./utils/safe-log").describeError(error)));
+  setTimeout(purgeSessions, 120 * 1000).unref();
+  setInterval(purgeSessions, 24 * 60 * 60 * 1000).unref();
 
   // Newsletter campaigns: polls MySQL for scheduled / in-progress campaigns. The schedule and the send queue live in
   // the database, so a restart loses nothing; this timer only notices. (It stays quiet until the tables exist.)

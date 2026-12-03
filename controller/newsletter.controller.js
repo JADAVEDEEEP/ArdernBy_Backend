@@ -1,10 +1,11 @@
 const newsletter = require("../services/newsletter.service");
+const { describeError } = require("../utils/safe-log");
 
 const SUCCESS_TEXT = "Almost there! Check your inbox for a confirmation email to finish joining.";
 
 const fail = (res, error, label) => {
   const status = error.statusCode || 500;
-  if (!error.statusCode) console.error(`${label} error:`, error.message);
+  if (!error.statusCode) console.error(`${label} error:`, describeError(error));
   return res.status(status).json({
     success: false,
     message: error.statusCode ? error.message : "Something went wrong. Please try again.",

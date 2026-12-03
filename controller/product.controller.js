@@ -1,6 +1,7 @@
 const productService = require("../services/product.service");
 const { publicMessage } = require("../utils/public-error");
 const audit = require("../services/audit.service");
+const { describeError } = require("../utils/safe-log");
 
 // ==========================================
 // GET ALL PRODUCTS
@@ -31,7 +32,7 @@ const getProducts = async (req, res) => {
       ...result,
     });
   } catch (error) {
-    console.error("Get products error:", error.message);
+    console.error("Get products error:", describeError(error));
 
     return res.status(500).json({
       success: false,
@@ -57,7 +58,7 @@ const getProduct = async (req, res) => {
       product,
     });
   } catch (error) {
-    console.error("Get product error:", error.message);
+    console.error("Get product error:", describeError(error));
 
     return res.status(404).json({
       success: false,
@@ -84,7 +85,7 @@ const createProduct = async (req, res) => {
       product,
     });
   } catch (error) {
-    console.error("Create product error:", error.message);
+    console.error("Create product error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -114,7 +115,7 @@ const updateProduct = async (req, res) => {
       product,
     });
   } catch (error) {
-    console.error("Update product error:", error.message);
+    console.error("Update product error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -138,7 +139,7 @@ const deleteProduct = async (req, res) => {
       message: "Product deleted successfully.",
     });
   } catch (error) {
-    console.error("Delete product error:", error.message);
+    console.error("Delete product error:", describeError(error));
 
     return res.status(400).json({
       success: false,

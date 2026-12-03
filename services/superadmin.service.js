@@ -492,7 +492,7 @@ const assertRoleChangeAllowed = async ({ actorId, targetId, role }) => {
   return target;
 };
 
-const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/;
+const EMAIL = /^[^\s@<>"\'(),;:\\[\]]{1,64}@[^\s@<>"\'(),;:\\[\]]{1,255}\.[^\s@<>"\'(),;:\\[\]]{2,}$/;
 
 const cleanName = (value) =>
   typeof value === "string"

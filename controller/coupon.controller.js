@@ -1,6 +1,7 @@
 const couponService = require("../services/coupon.service");
 const { publicMessage } = require("../utils/public-error");
 const audit = require("../services/audit.service");
+const { describeError } = require("../utils/safe-log");
 
 
 // CREATE COUPON
@@ -22,7 +23,7 @@ const createCoupon = async (req, res) => {
       coupon,
     });
   } catch (error) {
-    console.error("Create coupon error:", error.message);
+    console.error("Create coupon error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -33,14 +34,16 @@ const createCoupon = async (req, res) => {
 
 const getAvailableCoupons = async (req, res) => {
   try {
-    const coupons = await couponService.getAvailableCoupons();
+    const coupons = await couponService.getAvailableCoupons({
+      userId: req.user?.role === "customer" ? req.user.id : null,
+    });
 
     return res.status(200).json({
       success: true,
       coupons,
     });
   } catch (error) {
-    console.error("Get available coupons error:", error.message);
+    console.error("Get available coupons error:", describeError(error));
 
     return res.status(500).json({
       success: false,
@@ -59,7 +62,7 @@ const getCoupons = async (req, res) => {
       coupons,
     });
   } catch (error) {
-    console.error("Get coupons error:", error.message);
+    console.error("Get coupons error:", describeError(error));
 
     return res.status(500).json({
       success: false,
@@ -81,7 +84,7 @@ const getCouponByCode = async (req, res) => {
       coupon,
     });
   } catch (error) {
-    console.error("Get coupon error:", error.message);
+    console.error("Get coupon error:", describeError(error));
 
     return res.status(404).json({
       success: false,
@@ -116,7 +119,7 @@ const updateCoupon = async (req, res) => {
       coupon,
     });
   } catch (error) {
-    console.error("Update coupon error:", error.message);
+    console.error("Update coupon error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -146,7 +149,7 @@ const deleteCoupon = async (req, res) => {
       message: "Coupon deleted successfully.",
     });
   } catch (error) {
-    console.error("Delete coupon error:", error.message);
+    console.error("Delete coupon error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -163,7 +166,8 @@ const validateCoupon = async (req, res) => {
 
     const result = await couponService.validateCoupon(
       code,
-      Number(subtotal)
+      Number(subtotal),
+      { userId: req.user?.role === "customer" ? req.user.id : null }
     );
 
     return res.status(200).json({
@@ -171,7 +175,7 @@ const validateCoupon = async (req, res) => {
       ...result,
     });
   } catch (error) {
-    console.error("Validate coupon error:", error.message);
+    console.error("Validate coupon error:", describeError(error));
 
     return res.status(400).json({
       success: false,

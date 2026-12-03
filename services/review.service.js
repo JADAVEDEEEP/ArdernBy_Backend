@@ -2,6 +2,7 @@ const crypto = require("crypto");
 const { poolPromise } = require("../config/sql");
 const storage = require("./storage.service");
 const { hiddenReviewIds } = require("./review-moderation.service");
+const { describeError } = require("../utils/safe-log");
 
 const TITLE_MIN = 3;
 const TITLE_MAX = 100;
@@ -332,7 +333,7 @@ const uploadPhotos = async (files) => {
   try {
     return await storage.uploadReviewImages(files);
   } catch (error) {
-    console.error("Review photo upload failed:", error.message);
+    console.error("Review photo upload failed:", describeError(error));
     throw httpError(502, "Your photos could not be uploaded. Please try again.");
   }
 };

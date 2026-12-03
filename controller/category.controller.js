@@ -1,6 +1,7 @@
 const categoryService = require("../services/category.service");
 const { publicMessage } = require("../utils/public-error");
 const audit = require("../services/audit.service");
+const { describeError } = require("../utils/safe-log");
 
 // GET ALL CATEGORIES
 const getCategories = async (req, res) => {
@@ -12,7 +13,7 @@ const getCategories = async (req, res) => {
       categories,
     });
   } catch (error) {
-    console.error("Get categories error:", error.message);
+    console.error("Get categories error:", describeError(error));
 
     return res.status(500).json({
       success: false,
@@ -33,7 +34,7 @@ const getCategory = async (req, res) => {
       category,
     });
   } catch (error) {
-    console.error("Get category error:", error.message);
+    console.error("Get category error:", describeError(error));
 
     return res.status(404).json({
       success: false,
@@ -61,7 +62,7 @@ const createCategory = async (req, res) => {
       category,
     });
   } catch (error) {
-    console.error("Create category error:", error.message);
+    console.error("Create category error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -97,7 +98,7 @@ const updateCategory = async (req, res) => {
       category,
     });
   } catch (error) {
-    console.error("Update category error:", error.message);
+    console.error("Update category error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -128,7 +129,7 @@ const deleteCategory = async (req, res) => {
       message: "Category deleted successfully.",
     });
   } catch (error) {
-    console.error("Delete category error:", error.message);
+    console.error("Delete category error:", describeError(error));
 
     return res.status(400).json({
       success: false,

@@ -22,7 +22,8 @@ test("every template has a sample, an HTML body and a text body", () => {
     assert.match(mail.html, /KOVENIK/);
     assert.match(mail.html, /viewport/, `${name} is not responsive`);
     assert.doesNotMatch(mail.html + mail.text + mail.subject, /ARDENBY|A R D E N B Y|undefined|NaN|\[object/, `${name} leaks a bad value`);
-    assert.ok(!/<script|<link|<img/i.test(mail.html), `${name} uses a tag email clients block`);
+    assert.ok(!/<script|<link/i.test(mail.html), `${name} uses a tag email clients block`);
+    assert.ok(!/<img(?![^>]*src="[^"]*kovenik-wordmark\.png")/i.test(mail.html), `${name} has an unexpected <img>`);
   }
 });
 
@@ -54,7 +55,7 @@ test("customer-controlled text is escaped in HTML", () => {
     shipName: evil,
     lines: [{ name: evil, size: evil, color: evil, quantity: 1, unitPrice: 10 }],
   });
-  assert.ok(!mail.html.includes("<img"), "raw tag survived");
+  assert.ok(!mail.html.includes("<img src=x"), "raw tag survived");
   assert.ok(mail.html.includes("&lt;img"));
   assert.equal(esc("<&>\"'"), "&lt;&amp;&gt;&quot;&#39;");
 });

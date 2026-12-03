@@ -1,12 +1,13 @@
 const membership = require("../services/membership.service");
 const { publicMessage } = require("../utils/public-error");
+const { describeError } = require("../utils/safe-log");
 
 const isText = (value, max = 200) => typeof value === "string" && value.length > 0 && value.length <= max;
 
 // Errors raised with a statusCode are written for the customer/admin; anything else is masked.
 const fail = (res, error, fallback) => {
   const status = error.statusCode || 400;
-  if (status >= 500 || !error.statusCode) console.error("Membership error:", error.message);
+  if (status >= 500 || !error.statusCode) console.error("Membership error:", describeError(error));
   return res.status(status).json({
     success: false,
     message: error.statusCode ? error.message : publicMessage(error, fallback),

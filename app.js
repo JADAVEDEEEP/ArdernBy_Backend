@@ -16,6 +16,7 @@ const superAdminRouter = require("./routes/superadmin.routes");
 const adminRouter = require("./routes/admin.routes");
 const returnRouter = require("./routes/return.routes");
 const bannerRouter = require("./routes/banner.routes");
+const { describeError } = require("./utils/safe-log");
 const {
   corsOptions,
   securityHeaders,
@@ -28,7 +29,9 @@ const app = express();
 
 app.disable("x-powered-by");
 // Render / most hosts sit behind one proxy; needed for correct client IPs.
-app.set("trust proxy", 1);
+// TRUST_PROXY_HOPS = how many reverse proxies sit in front of this server (Render alone: 1).
+// Wrong value = wrong client IPs = rate limits that count the proxy instead of the visitor.
+app.set("trust proxy", Math.max(1, Number(process.env.TRUST_PROXY_HOPS) || 1));
 
 app.use(securityHeaders);
 app.use(cors(corsOptions()));
@@ -131,7 +134,7 @@ app.use((error, req, res, next) => {
     });
   }
 
-  console.error("Unhandled error:", error);
+  console.error("Unhandled error:", describeError(error, { stack: true }));
   return res.status(500).json({ success: false, message: "Something went wrong." });
 });
 

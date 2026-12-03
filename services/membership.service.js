@@ -537,6 +537,7 @@ const settleWebhookPayment = async ({ razorpayOrderId, paymentId, amountPaise })
 // Housekeeping (run on a timer): ends terms past their end date and closes purchases
 // that were never paid. Reads already treat past-end terms as expired either way.
 const emails = require("./membership-email.service");
+const { describeError } = require("../utils/safe-log");
 
 const sweep = async () => {
   const pool = await poolPromise;
@@ -657,7 +658,7 @@ const priceCart = async (userId, items, couponCode) => {
     let couponDiscount = 0;
     if (couponCode) {
       try {
-        const result = await couponService.validateCoupon(couponCode, subtotal);
+        const result = await couponService.validateCoupon(couponCode, subtotal, { userId });
         couponDiscount = capCouponDiscount({
           couponDiscount: result.discount,
           listSubtotal,
@@ -676,7 +677,7 @@ const priceCart = async (userId, items, couponCode) => {
       totals,
     };
   } catch (error) {
-    if (!notMigrated(error)) console.error("Member cart pricing failed:", error.message);
+    if (!notMigrated(error)) console.error("Member cart pricing failed:", describeError(error));
     return null;
   }
 };

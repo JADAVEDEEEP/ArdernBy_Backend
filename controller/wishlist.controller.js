@@ -1,5 +1,6 @@
 const wishlistService = require("../services/wishlist.service");
 const { publicMessage } = require("../utils/public-error");
+const { describeError } = require("../utils/safe-log");
 
 // ==========================================
 // GET WISHLIST
@@ -20,7 +21,7 @@ const getWishlist = async (req, res) => {
   } catch (error) {
     console.error(
       "Get wishlist error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(500).json({
@@ -60,7 +61,7 @@ const addToWishlist = async (req, res) => {
   } catch (error) {
     console.error(
       "Add wishlist error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(400).json({
@@ -100,7 +101,7 @@ const removeFromWishlist = async (req, res) => {
   } catch (error) {
     console.error(
       "Remove wishlist error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(400).json({
@@ -140,7 +141,7 @@ const checkWishlist = async (req, res) => {
   } catch (error) {
     console.error(
       "Check wishlist error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(500).json({
@@ -169,7 +170,7 @@ const clearWishlist = async (req, res) => {
   } catch (error) {
     console.error(
       "Clear wishlist error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(500).json({

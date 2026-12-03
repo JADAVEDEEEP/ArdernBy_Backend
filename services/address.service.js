@@ -1,5 +1,6 @@
 const { randomUUID } = require("crypto");
 const { poolPromise } = require("../config/sql");
+const { describeError } = require("../utils/safe-log");
 
 // ==========================================
 // COORDINATE COLUMNS (latitude / longitude)
@@ -46,7 +47,7 @@ const hasCoordinateColumns = async (pool) => {
     found = Array.isArray(rows) && rows.length === 2;
   } catch (error) {
     // Fail safe: if the check itself cannot run, behave as if the columns do not exist.
-    console.error("Address coordinate column check failed:", error.message);
+    console.error("Address coordinate column check failed:", describeError(error));
   }
 
   coordinateSupport = { known: found, checkedAt: Date.now() };

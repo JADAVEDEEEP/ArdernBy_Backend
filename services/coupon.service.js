@@ -1,6 +1,7 @@
 const { randomUUID } = require("crypto");
 const { poolPromise } = require("../config/sql");
 const { calculateCouponDiscount } = require("../utils/pricing");
+const couponRedemption = require("./coupon-redemption.service");
 
 
 // Validates and normalises admin coupon input (create and update). Existing
@@ -56,8 +57,29 @@ const validateCouponInput = (data, { requireCode = true } = {}) => {
     max_discount: discountType === "percentage" ? maxDiscount : null,
     // Stored exactly as sent (a date-time without zone), as before.
     expiry: input.expiry,
+    // Redemption limits (undefined = not sent, null = unlimited).
+    usage_limit: couponRedemption.parseLimit(input.usage_limit, "Total usage limit"),
+    per_user_limit: couponRedemption.parseLimit(input.per_user_limit, "Per-customer limit"),
     active: input.active === undefined ? true : Boolean(input.active),
   };
+};
+
+// Writes the redemption limits that were sent. If limits were requested before the database
+// has them (scripts/sql/coupon_limits.sql not applied) this says so instead of silently
+// ignoring the setting.
+const saveLimits = async (pool, id, data) => {
+  const sets = [];
+  const values = [];
+  if (data.usage_limit !== undefined) { sets.push("usage_limit = ?"); values.push(data.usage_limit); }
+  if (data.per_user_limit !== undefined) { sets.push("per_user_limit = ?"); values.push(data.per_user_limit); }
+  if (sets.length === 0) return;
+
+  const supported = await couponRedemption.hasSchema(pool, { force: true });
+  if (!supported) {
+    if (values.every((v) => v === null)) return;
+    throw new Error("Coupon usage limits are not available yet: the database update has not been applied.");
+  }
+  await pool.execute(`UPDATE coupons SET ${sets.join(", ")} WHERE id = ?`, [...values, id]);
 };
 
 const createCoupon = async (rawData) => {
@@ -145,6 +167,8 @@ const createCoupon = async (rawData) => {
       active ? 1 : 0,
     ]
   );
+
+  await saveLimits(pool, id, data);
 
   // Return inserted coupon
   const [rows] = await pool.execute(
@@ -243,6 +267,8 @@ const updateCoupon = async (id, rawData) => {
     throw new Error("Coupon not found.");
   }
 
+  await saveLimits(pool, id, data);
+
   // Return updated coupon
   const [rows] = await pool.execute(
     `
@@ -289,7 +315,7 @@ const deleteCoupon = async (id) => {
   return deletedCoupon;
 };
 
-const validateCoupon = async (code, subtotal) => {
+const validateCoupon = async (code, subtotal, { userId = null } = {}) => {
   if (!Number.isFinite(subtotal) || subtotal <= 0) {
     throw new Error("A valid cart subtotal is required.");
   }
@@ -312,6 +338,13 @@ const validateCoupon = async (code, subtotal) => {
     );
   }
 
+  // Advisory limit check for this customer (the order transaction makes the final, atomic call).
+  if (userId) {
+    const pool = await poolPromise;
+    const problem = await couponRedemption.check(pool, { code: coupon.code, userId });
+    if (problem) throw new Error(problem.message);
+  }
+
   const discount = calculateCouponDiscount(coupon, subtotal);
 
   return {
@@ -321,7 +354,7 @@ const validateCoupon = async (code, subtotal) => {
     total: subtotal - discount,
   };
 };
-const getAvailableCoupons = async () => {
+const getAvailableCoupons = async ({ userId = null } = {}) => {
   const pool = await poolPromise;
 
   const [rows] = await pool.execute(`
@@ -340,6 +373,16 @@ const getAvailableCoupons = async () => {
       AND expiry >= UTC_TIMESTAMP()
     ORDER BY expiry ASC
   `);
+
+  // Do not offer a customer a code they can no longer use.
+  if (userId && rows.length > 0) {
+    const usable = [];
+    for (const row of rows) {
+      const problem = await couponRedemption.check(pool, { code: row.code, userId });
+      if (!problem) usable.push(row);
+    }
+    return usable;
+  }
 
   return rows;
 };

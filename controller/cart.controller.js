@@ -1,6 +1,7 @@
 const cartService = require("../services/cart.service");
 const membershipService = require("../services/membership.service");
 const { publicMessage } = require("../utils/public-error");
+const { describeError } = require("../utils/safe-log");
 
 // GET CART
 const getCart = async (req, res) => {
@@ -22,7 +23,7 @@ const getCart = async (req, res) => {
       memberPricing,
     });
   } catch (error) {
-    console.error("Get cart error:", error.message);
+    console.error("Get cart error:", describeError(error));
 
     return res.status(500).json({
       success: false,
@@ -44,7 +45,7 @@ const checkStock = async (req, res) => {
       items: results,
     });
   } catch (error) {
-    console.error("Stock check error:", error.message);
+    console.error("Stock check error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -66,7 +67,7 @@ const createCart = async (req, res) => {
       cart,
     });
   } catch (error) {
-    console.error("Create cart error:", error.message);
+    console.error("Create cart error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -91,7 +92,7 @@ const addCartItem = async (req, res) => {
       ...cart,
     });
   } catch (error) {
-    console.error("Add cart item error:", error.message);
+    console.error("Add cart item error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -119,7 +120,7 @@ const updateCartItem = async (req, res) => {
       ...cart,
     });
   } catch (error) {
-    console.error("Update cart item error:", error.message);
+    console.error("Update cart item error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -145,7 +146,7 @@ const removeCartItem = async (req, res) => {
       ...cart,
     });
   } catch (error) {
-    console.error("Remove cart item error:", error.message);
+    console.error("Remove cart item error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -167,7 +168,7 @@ const clearCart = async (req, res) => {
       ...cart,
     });
   } catch (error) {
-    console.error("Clear cart error:", error.message);
+    console.error("Clear cart error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -215,7 +216,7 @@ const updateCartCoupon = async (req, res) => {
       memberPricing,
     });
   } catch (error) {
-    console.error("Update cart coupon error:", error.message);
+    console.error("Update cart coupon error:", describeError(error));
 
     return res.status(400).json({
       success: false,

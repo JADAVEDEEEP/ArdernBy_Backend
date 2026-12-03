@@ -1,6 +1,7 @@
 const { randomUUID } = require("crypto");
 const { poolPromise } = require("../config/sql");
 const cloudinary = require("../config/cloudinary");
+const { describeError } = require("../utils/safe-log");
 
 // ==========================================
 // HOMEPAGE BANNERS
@@ -185,7 +186,7 @@ const destroyIfUnused = async (pool, url) => {
     await cloudinary.uploader.destroy(publicId);
   } catch (error) {
     // The banner change itself succeeded; a leftover image is harmless.
-    console.error("Banner image cleanup failed:", error.message);
+    console.error("Banner image cleanup failed:", describeError(error));
   }
 };
 
@@ -194,7 +195,7 @@ const uploadOrFail = async (file) => {
     const result = await uploadBannerImage(file);
     return result.secure_url;
   } catch (error) {
-    console.error("Banner image upload failed:", error.message);
+    console.error("Banner image upload failed:", describeError(error));
     throw httpError("The image could not be uploaded. Please try again.", 502);
   }
 };

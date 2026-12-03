@@ -29,6 +29,11 @@ const checkVariantStock = async (entries) => {
     throw new Error("items are required.");
   }
 
+  // One database lookup per entry: a public endpoint must not allow thousands.
+  if (entries.length > 50) {
+    throw new Error("Too many items to check at once.");
+  }
+
   const pool = await poolPromise;
   const results = [];
 
@@ -38,6 +43,10 @@ const checkVariantStock = async (entries) => {
     const quantity = assertQuantity(entry?.quantity);
 
     if (!variantId || !productId) {
+      throw new Error("variant_id and product_id are required.");
+    }
+
+    if (typeof variantId !== "string" || typeof productId !== "string") {
       throw new Error("variant_id and product_id are required.");
     }
 
@@ -603,7 +612,8 @@ const updateCartCoupon = async (userId, couponCode) => {
   // Validate coupon + calculate discount
   const couponResult = await couponService.validateCoupon(
     couponCode,
-    subtotal
+    subtotal,
+    { userId }
   );
 
   const normalizedCouponCode =

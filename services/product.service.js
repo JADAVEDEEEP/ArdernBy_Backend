@@ -7,6 +7,7 @@ const {
 } = require("./storage.service");
 const inventoryHistory = require("./inventory-history.service");
 const audit = require("./audit.service");
+const { describeError } = require("../utils/safe-log");
 
 // Fields worth keeping in the audit trail when a product changes.
 const AUDIT_FIELDS = [
@@ -730,7 +731,7 @@ const updateProduct = async (id, product, files = [], actor = null) => {
       } catch (error) {
         console.error(
           "Old Cloudinary image delete failed:",
-          error.message
+          describeError(error)
         );
       }
     }
@@ -1030,7 +1031,7 @@ const deleteProduct = async (id, actor = null) => {
     } catch (error) {
       console.error(
         "Cloudinary image delete failed:",
-        error.message
+        describeError(error)
       );
     }
   }

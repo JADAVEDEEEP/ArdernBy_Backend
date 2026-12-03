@@ -695,6 +695,93 @@ test("OTP / login endpoints are rate limited per account", async () => {
   assert.equal(other.status, 200);
 });
 
+// ===================================================== 2026-11-28 audit fixes ==
+test("audit: header-injecting characters are refused in e-mail addresses", async () => {
+  const evil = [
+    'a"b@example.com',
+    "a<b@example.com",
+    "a;b@example.com",
+    "a(b)@example.com",
+    "a,b@example.com",
+    "a@exa mple.com",
+  ];
+  for (const email of evil) {
+    const res = await call("POST", "/api/auth/forgot-password", { body: { email } });
+    assert.equal(res.status, 400, `${email} -> ${res.status}`);
+  }
+});
+
+test("audit: the public stock check refuses oversized batches before any lookup", async () => {
+  const before = queries.length;
+  const items = Array.from({ length: 51 }, (_, i) => ({ variant_id: `v${i}`, product_id: `p${i}`, quantity: 1 }));
+  const res = await call("POST", "/api/cart/stock-check", { body: { items } });
+  assert.equal(res.status, 400);
+  assert.equal(queries.length, before, "no database work for an oversized request");
+
+  const typed = await call("POST", "/api/cart/stock-check", {
+    body: { items: [{ variant_id: { $ne: "" }, product_id: "p1", quantity: 1 }] },
+  });
+  assert.equal(typed.status, 400);
+});
+
+test("audit: address fields must be plain strings of sane length", async () => {
+  const good = { name: "A", phone: "9876543210", pincode: "400001", address: "1 Road", city: "Mumbai", state: "MH" };
+  for (const bad of [
+    { ...good, name: { $ne: "" } },
+    { ...good, city: ["Mumbai"] },
+    { ...good, address: "x".repeat(501) },
+    { ...good, pincode: "12" },
+  ]) {
+    const res = await call("POST", "/api/addresses", { token: tokens.alice(), body: bad });
+    assert.equal(res.status, 400, JSON.stringify(bad).slice(0, 60));
+    const put = await call("PUT", "/api/addresses/addr-alice", { token: tokens.alice(), body: bad });
+    assert.equal(put.status, 400);
+  }
+});
+
+test("audit: profile fields are validated and password change is type-checked", async () => {
+  for (const body of [
+    { fullName: { $ne: "" } },
+    { fullName: "x".repeat(121) },
+    { phone: "abc" },
+    { gender: ["a"] },
+  ]) {
+    const res = await call("PUT", "/api/users/me", { token: tokens.alice(), body });
+    assert.equal(res.status, 400, JSON.stringify(body));
+  }
+  const pw = await call("PUT", "/api/users/me/password", {
+    token: tokens.alice(),
+    body: { currentPassword: { $ne: "" }, newPassword: "A-Much-Better-Passw0rd" },
+  });
+  assert.equal(pw.status, 400);
+});
+
+test("audit: password-guessing endpoints are rate limited per account", async () => {
+  let last;
+  for (let i = 0; i < 14; i += 1) {
+    last = await call("PUT", "/api/users/me/password", {
+      token: tokens.bob(),
+      body: { currentPassword: "guess-" + i, newPassword: "A-Much-Better-Passw0rd" },
+    });
+    if (last.status === 429) break;
+  }
+  assert.equal(last.status, 429);
+  // Another account is unaffected.
+  const other = await call("PUT", "/api/users/me/password", {
+    token: tokens.alice(),
+    body: { currentPassword: { $ne: "" }, newPassword: "A-Much-Better-Passw0rd" },
+  });
+  assert.equal(other.status, 400);
+});
+
+test("audit: settings reject prototype keys such as constructor / toString", async () => {
+  for (const body of [{ constructor: 1 }, { toString: 1 }, JSON.parse('{"__proto__": {"x": 1}}')]) {
+    const res = await call("PUT", "/api/admin/settings/store", { token: tokens.admin(), body });
+    assert.ok([400, 404].includes(res.status), `${JSON.stringify(body)} -> ${res.status}`);
+    assert.notEqual(res.status, 200);
+  }
+});
+
 test("no test above reached Razorpay", () => {
   assert.deepEqual(razorpayCalls, []);
 });

@@ -4,12 +4,13 @@ const sessionService = require("../services/session.service");
 const auditService = require("../services/audit.service");
 const financialReport = require("../services/financial-report.service");
 const { publicMessage } = require("../utils/public-error");
+const { describeError } = require("../utils/safe-log");
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const fail = (res, error, label) => {
   const status = Number.isInteger(error.statusCode) ? error.statusCode : 500;
-  if (status >= 500) console.error(`${label}:`, error.message);
+  if (status >= 500) console.error(`${label}:`, describeError(error));
 
   return res.status(status).json({
     success: false,

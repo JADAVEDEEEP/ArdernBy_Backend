@@ -1,6 +1,8 @@
 const { poolPromise } = require("../config/sql");
 
 const bcrypt = require("bcryptjs");
+const sessionService = require("./session.service");
+const { passwordProblem } = require("../utils/password-policy");
 
 // ==========================================
 // GET USER BY ID
@@ -145,6 +147,11 @@ const changePassword = async ({
     );
   }
 
+  const weak = passwordProblem(newPassword);
+  if (weak) {
+    throw new Error(weak);
+  }
+
   const newPasswordHash = await bcrypt.hash(
     newPassword,
     12
@@ -163,6 +170,9 @@ const changePassword = async ({
       userId,
     ]
   );
+
+  // Every session opened before this moment (including a thief's) stops working.
+  await sessionService.revokeAll(userId);
 
   return true;
 };
@@ -261,6 +271,8 @@ const deleteAccount = async ({ userId, password }) => {
     `,
     [userId]
   );
+
+  await sessionService.revokeAll(userId);
 
   return true;
 };

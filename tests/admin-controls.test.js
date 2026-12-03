@@ -850,7 +850,7 @@ test("audit: strips credentials, ignores retries with the same key, never throws
   assert.equal(await audit.record(entry), true);
   assert.equal(await audit.record(entry), false, "retry ignored");
   assert.equal(db.audit.length, 1);
-  const stored = JSON.stringify(db.audit[0]);
+  const stored = JSON.stringify({ ...db.audit[0], id: undefined }); // the random UUID id can contain "abc" by chance (~1% flake)
   assert.ok(!/hunter2|abc|zzz|"k"/.test(stored), "no credentials in the log");
   assert.match(stored, /SAVE10/);
 

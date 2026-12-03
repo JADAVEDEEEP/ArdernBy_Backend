@@ -1,6 +1,7 @@
 const cancellationService = require("../services/cancellation.service");
 const audit = require("../services/audit.service");
 const { publicMessage } = require("../utils/public-error");
+const { describeError } = require("../utils/safe-log");
 
 // Cancellation endpoints (customer and admin). Who may cancel what, and the
 // refund, are decided in services/cancellation.service; nothing here trusts an
@@ -8,7 +9,7 @@ const { publicMessage } = require("../utils/public-error");
 
 const fail = (res, error, label) => {
   const status = Number.isInteger(error.statusCode) ? error.statusCode : 500;
-  if (status >= 500) console.error(`${label}:`, error.message);
+  if (status >= 500) console.error(`${label}:`, describeError(error));
   return res.status(status).json({
     success: false,
     code: error.code || undefined,

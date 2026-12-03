@@ -35,6 +35,11 @@ const corsOptions = () => {
       if (!origin || allowed.has(origin)) return callback(null, true);
       return callback(null, false);
     },
+    // Cookie sessions: the browser may send the HttpOnly cookies, but ONLY from the sites above.
+    // (With CORS_ORIGINS unset none of this applies: credentials are never allowed to "any site".)
+    credentials: true,
+    allowedHeaders: ["Content-Type", "Authorization", "X-Auth-Mode", "X-CSRF-Token"],
+    maxAge: 600,
   };
 };
 
@@ -54,35 +59,31 @@ const securityHeaders = (req, res, next) => {
 
 // `keyFn(req)` picks what is counted (default: client IP). Returning a falsy
 // value skips counting for that request.
-const rateLimit = ({ windowMs, max, message, keyFn }) => {
-  const hits = new Map();
+//
+// Counters come from config/rate-limit-store.js: Redis when REDIS_URL is set (shared by
+// every server instance), process memory otherwise. Each limiter is counted separately:
+// `name` makes the Redis key stable across instances; without one, the creation order
+// (identical on every instance running the same code) is used.
+let limiterSequence = 0;
 
-  setInterval(() => {
-    const now = Date.now();
-    for (const [key, entry] of hits) {
-      if (entry.resetAt <= now) hits.delete(key);
-    }
-  }, windowMs).unref();
+const rateLimit = ({ windowMs, max, message, keyFn, name, store }) => {
+  const id = name || `auto${(limiterSequence += 1)}`;
+  const scope = `${id}:${windowMs}:${max}:`;
 
-  return (req, res, next) => {
-    const now = Date.now();
+  return async (req, res, next) => {
     const key = keyFn
       ? keyFn(req)
       : req.ip || req.socket?.remoteAddress || "unknown";
 
     if (!key) return next();
 
-    const entry = hits.get(key);
+    const { count, resetInMs } = await (store || require("../config/rate-limit-store").getStore()).hit(
+      scope + key,
+      windowMs
+    );
 
-    if (!entry || entry.resetAt <= now) {
-      hits.set(key, { count: 1, resetAt: now + windowMs });
-      return next();
-    }
-
-    entry.count += 1;
-
-    if (entry.count > max) {
-      res.setHeader("Retry-After", Math.ceil((entry.resetAt - now) / 1000));
+    if (count > max) {
+      res.setHeader("Retry-After", Math.ceil(resetInMs / 1000));
       return res.status(429).json({
         success: false,
         message: message || "Too many requests. Please try again shortly.",
@@ -105,4 +106,11 @@ const perEmail = (req) => {
   return `e:${email.trim().toLowerCase().slice(0, 254)}|${req.ip || "unknown"}`;
 };
 
-module.exports = { corsOptions, securityHeaders, rateLimit, perUser, perEmail };
+// Per target email only (any IP): a ceiling for distributed floods against one mailbox.
+const perEmailOnly = (req) => {
+  const email = req.body?.email;
+  if (typeof email !== "string" || !email) return null;
+  return `eo:${email.trim().toLowerCase().slice(0, 254)}`;
+};
+
+module.exports = { corsOptions, securityHeaders, rateLimit, perUser, perEmail, perEmailOnly };

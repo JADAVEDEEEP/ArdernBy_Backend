@@ -6,6 +6,7 @@ const membershipService = require("./membership.service");
 const { capCouponDiscount } = require("../utils/membership-pricing");
 const deliveryDate = require("./delivery-date.service");
 const payStatus = require("../utils/payment-status");
+const couponRedemption = require("./coupon-redemption.service");
 const {
   calculateCouponDiscount,
   calculateOrderTotals,
@@ -345,6 +346,21 @@ const createOrder = async ({
         codFeeTax,
       ]
     );
+
+    // --------------------------------------
+    // 9b. REDEEM THE COUPON (atomic)
+    //     Locks the coupon row, checks the total and per-customer limits and records the
+    //     redemption in this same transaction. A reached limit rolls the whole order back.
+    //     (An unpaid online order of this customer that was closed above no longer counts.)
+    // --------------------------------------
+
+    if (discountAmount > 0 && cart.coupon_code) {
+      await couponRedemption.redeem(connection, {
+        code: cart.coupon_code,
+        userId,
+        orderId,
+      });
+    }
 
     // --------------------------------------
     // 10. CREATE ORDER ITEMS

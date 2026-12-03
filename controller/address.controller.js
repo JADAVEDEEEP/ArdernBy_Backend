@@ -1,5 +1,6 @@
 const addressService = require("../services/address.service");
 const { publicMessage } = require("../utils/public-error");
+const { describeError } = require("../utils/safe-log");
 
 // ==========================================
 // GET ALL ADDRESSES
@@ -17,7 +18,7 @@ const getAddresses = async (req, res) => {
       addresses,
     });
   } catch (error) {
-    console.error("Get addresses error:", error.message);
+    console.error("Get addresses error:", describeError(error));
 
     return res.status(500).json({
       success: false,
@@ -45,13 +46,27 @@ const getAddressById = async (req, res) => {
       address,
     });
   } catch (error) {
-    console.error("Get address error:", error.message);
+    console.error("Get address error:", describeError(error));
 
     return res.status(404).json({
       success: false,
       message: publicMessage(error),
     });
   }
+};
+
+// Shape check before anything reaches the service: every text field must be a plain string
+// of a sane length (objects / arrays / huge strings are refused instead of hitting the DB).
+const ADDRESS_LIMITS = { name: 100, phone: 20, pincode: 10, address: 500, city: 100, state: 100, addressType: 30 };
+
+const addressShapeProblem = (body) => {
+  for (const [field, max] of Object.entries(ADDRESS_LIMITS)) {
+    const value = body?.[field];
+    if (value == null) continue;
+    if (typeof value !== "string" || value.length > max) return `${field} is invalid.`;
+  }
+  if (body?.pincode != null && !/^\d{6}$/.test(String(body.pincode).trim())) return "Enter a valid 6-digit pincode.";
+  return null;
 };
 
 // ==========================================
@@ -61,6 +76,11 @@ const getAddressById = async (req, res) => {
 const createAddress = async (req, res) => {
   try {
     const userId = req.user.id;
+
+    const shapeProblem = addressShapeProblem(req.body);
+    if (shapeProblem) {
+      return res.status(400).json({ success: false, message: shapeProblem });
+    }
 
     const {
       name,
@@ -111,7 +131,7 @@ const createAddress = async (req, res) => {
       address: newAddress,
     });
   } catch (error) {
-    console.error("Create address error:", error.message);
+    console.error("Create address error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -126,6 +146,11 @@ const createAddress = async (req, res) => {
 
 const updateAddress = async (req, res) => {
   try {
+    const shapeProblem = addressShapeProblem(req.body);
+    if (shapeProblem) {
+      return res.status(400).json({ success: false, message: shapeProblem });
+    }
+
     const userId = req.user.id;
     const { addressId } = req.params;
 
@@ -166,7 +191,7 @@ const updateAddress = async (req, res) => {
       address: updatedAddress,
     });
   } catch (error) {
-    console.error("Update address error:", error.message);
+    console.error("Update address error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -196,7 +221,7 @@ const deleteAddress = async (req, res) => {
       address: deletedAddress,
     });
   } catch (error) {
-    console.error("Delete address error:", error.message);
+    console.error("Delete address error:", describeError(error));
 
     return res.status(404).json({
       success: false,
@@ -228,7 +253,7 @@ const setDefaultAddress = async (req, res) => {
   } catch (error) {
     console.error(
       "Set default address error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(400).json({

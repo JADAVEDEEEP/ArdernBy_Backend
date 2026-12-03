@@ -392,14 +392,14 @@ const processTick = async (deps = {}) => {
 
 // Starts a tick without making the caller wait.
 const kick = () => {
-  setImmediate(() => processTick().catch((error) => console.error("Newsletter tick failed:", error.message)));
+  setImmediate(() => processTick().catch((error) => console.error("Newsletter tick failed:", describeError(error))));
 };
 
 // Polls the database on a timer. This is only a convenience: the schedule itself is in MySQL.
 const startWorker = () => {
   const run = () =>
     processTick().catch((error) => {
-      if (!isMissingTable(error)) console.error("Newsletter tick failed:", error.message);
+      if (!isMissingTable(error)) console.error("Newsletter tick failed:", describeError(error));
     });
   setTimeout(run, 20 * 1000).unref();
   setInterval(run, 30 * 1000).unref();

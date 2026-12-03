@@ -4,6 +4,7 @@ const audit = require("../services/audit.service");
 const cancellationController = require("./cancellation.controller");
 const cancellationService = require("../services/cancellation.service");
 const orderEmail = require("../services/order-email.service");
+const { describeError } = require("../utils/safe-log");
 
 
 // ==========================================
@@ -135,7 +136,7 @@ const createOrder = async (req, res) => {
       order: result,
     });
   } catch (error) {
-    console.error("Create Order Error:", error);
+    console.error("Create Order Error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -159,7 +160,7 @@ const getMyOrders = async (req, res) => {
       orders,
     });
   } catch (error) {
-    console.error("Get My Orders Error:", error);
+    console.error("Get My Orders Error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -187,7 +188,7 @@ const getOrderById = async (req, res) => {
       order,
     });
   } catch (error) {
-    console.error("Get Order Error:", error);
+    console.error("Get Order Error:", describeError(error));
 
     return res.status(404).json({
       success: false,
@@ -219,7 +220,7 @@ const getAllOrders = async (req, res) => {
       orders,
     });
   } catch (error) {
-    console.error("Get All Orders Error:", error);
+    console.error("Get All Orders Error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -281,7 +282,7 @@ const updateOrderStatus = async (req, res) => {
       order,
     });
   } catch (error) {
-    console.error("Update Order Status Error:", error);
+    console.error("Update Order Status Error:", describeError(error));
 
     return res.status(error.statusCode || 400).json({
       success: false,
@@ -344,7 +345,7 @@ const retryCancellationRefund = async (req, res) => {
       order: result,
     });
   } catch (error) {
-    console.error("Retry Cancellation Refund Error:", error);
+    console.error("Retry Cancellation Refund Error:", describeError(error));
 
     return res.status(error.statusCode || 400).json({
       success: false,

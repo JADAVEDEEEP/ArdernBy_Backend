@@ -1,5 +1,6 @@
 const mysql = require("mysql2/promise");
 const { buildSslOption } = require("./db-ssl");
+const { describeError } = require("../utils/safe-log");
 
 const ssl = buildSslOption();
 
@@ -34,7 +35,7 @@ const poolPromise = (async () => {
     connection.release();
     return pool;
   } catch (error) {
-    console.error("❌ MySQL connection failed:", error.message);
+    console.error("❌ MySQL connection failed:", describeError(error));
     throw error;
   }
 })();
@@ -49,7 +50,7 @@ const testDatabaseConnection = async () => {
 
     console.log("📦 Connected Database:", rows[0].DatabaseName);
   } catch (error) {
-    console.error("❌ Database connection test failed:", error.message);
+    console.error("❌ Database connection test failed:", describeError(error));
   }
 };
 

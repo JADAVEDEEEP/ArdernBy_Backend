@@ -14,10 +14,28 @@ const {
 const { authenticateToken } = require("../middleware/auth.middleware");
 const { authorizeRoles } = require("../middleware/role.middleware");
 
+const { rateLimit } = require("../middleware/security.middleware");
+
 const cartRouter = express.Router();
 
+const { perUser } = require("../middleware/security.middleware");
+const couponGuessLimiter = rateLimit({
+  name: "cart-coupon",
+  windowMs: 10 * 60 * 1000,
+  max: 40,
+  keyFn: perUser,
+  message: "Too many coupon attempts. Please wait a few minutes and try again.",
+});
+
+// Public and hits the database: keep a scraper from using it as a free stock feed.
+const stockCheckLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  message: "Too many stock checks. Please wait a moment and try again.",
+});
+
 // GUEST STOCK CHECK (public: guests have no account or server cart)
-cartRouter.post("/stock-check", checkStock);
+cartRouter.post("/stock-check", stockCheckLimiter, checkStock);
 
 // GET CART
 cartRouter.get(
@@ -72,6 +90,7 @@ cartRouter.patch(
   "/coupon",
   authenticateToken,
   authorizeRoles("customer"),
+  couponGuessLimiter,
   updateCartCoupon
 );
 

@@ -1,5 +1,6 @@
 const subscriptionService = require("../services/subscription.service");
 const { publicMessage } = require("../utils/public-error");
+const { describeError } = require("../utils/safe-log");
 
 // ==========================================
 // GET ALL PLANS
@@ -15,7 +16,7 @@ const getPlans = async (req, res) => {
       plans,
     });
   } catch (error) {
-    console.error("Get plans error:", error.message);
+    console.error("Get plans error:", describeError(error));
 
     return res.status(500).json({
       success: false,
@@ -39,7 +40,7 @@ const getPlanById = async (req, res) => {
       plan,
     });
   } catch (error) {
-    console.error("Get plan error:", error.message);
+    console.error("Get plan error:", describeError(error));
 
     return res.status(400).json({
       success: false,
@@ -66,7 +67,7 @@ const getMySubscription = async (req, res) => {
   } catch (error) {
     console.error(
       "Get subscription error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(500).json({
@@ -107,7 +108,7 @@ const createSubscription = async (req, res) => {
   } catch (error) {
     console.error(
       "Create subscription error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(400).json({
@@ -147,7 +148,7 @@ const activateSubscription = async (req, res) => {
   } catch (error) {
     console.error(
       "Activate subscription error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(400).json({
@@ -187,7 +188,7 @@ const cancelSubscription = async (req, res) => {
   } catch (error) {
     console.error(
       "Cancel subscription error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(400).json({
@@ -218,7 +219,7 @@ const checkActiveSubscription = async (req, res) => {
   } catch (error) {
     console.error(
       "Check subscription error:",
-      error.message
+      describeError(error)
     );
 
     return res.status(500).json({

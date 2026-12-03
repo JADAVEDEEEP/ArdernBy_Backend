@@ -1,9 +1,10 @@
 const reviewService = require("../services/review.service");
 const { publicMessage } = require("../utils/public-error");
+const { describeError } = require("../utils/safe-log");
 
 const fail = (res, error, fallbackStatus) => {
   const status = error.statusCode || fallbackStatus;
-  if (status >= 500 && status !== 503) console.error("Review error:", error.message);
+  if (status >= 500 && status !== 503) console.error("Review error:", describeError(error));
   return res.status(status).json({
     success: false,
     message:

@@ -493,7 +493,14 @@ const settleWebhookPayment = async ({ razorpayOrderId, paymentId, amountPaise })
 
   if (!order) return { handled: false, reason: "unknown_order" };
   if (!isOnline(order)) return { handled: false, reason: "not_online" };
-  if (isPaid(order)) return { handled: true, outcome: "already_paid" };
+  if (isPaid(order)) {
+    // A SECOND, different payment captured on an order that is already paid is not touched
+    // automatically (no surprise refunds) but must not go unnoticed: it needs a manual refund.
+    if (order.payment_id && paymentId && order.payment_id !== paymentId) {
+      console.warn("DUPLICATE PAYMENT needs a manual refund | order:", order.id, "| extra payment:", paymentId);
+    }
+    return { handled: true, outcome: "already_paid" };
+  }
   if (hasRefundRecord(order)) return { handled: true, outcome: "refund_on_record" };
 
   if (Number(amountPaise) !== razorpay.toPaise(order.total_amount)) {
