@@ -1,6 +1,9 @@
 const { randomUUID } = require("crypto");
 const { poolPromise } = require("../config/sql");
 const { describeError } = require("../utils/safe-log");
+const { addressFingerprint } = require("../utils/address-validation");
+
+const MAX_ADDRESSES = 10;
 
 // ==========================================
 // COORDINATE COLUMNS (latitude / longitude)
@@ -158,6 +161,21 @@ const createAddress = async (
 
   const pool = await poolPromise;
   const withCoordinates = await hasCoordinateColumns(pool);
+
+  // Address spam guard: the same address saved twice returns the one already stored, and an
+  // account can keep a limited number of addresses.
+  const [existing] = await pool.execute(
+    "SELECT id, name, phone, pincode, address FROM addresses WHERE user_id = ?",
+    [userId]
+  );
+  const fingerprint = addressFingerprint({ name, phone, pincode, address });
+  const duplicate = existing.find((row) => addressFingerprint(row) === fingerprint);
+  if (duplicate) {
+    return getAddressById(userId, duplicate.id);
+  }
+  if (existing.length >= MAX_ADDRESSES) {
+    throw new Error(`You can save up to ${MAX_ADDRESSES} addresses. Please remove one first.`);
+  }
 
   // If new address is default,
   // remove default from existing addresses

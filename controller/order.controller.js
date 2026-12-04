@@ -5,6 +5,9 @@ const cancellationController = require("./cancellation.controller");
 const cancellationService = require("../services/cancellation.service");
 const orderEmail = require("../services/order-email.service");
 const { describeError } = require("../utils/safe-log");
+const addressService = require("../services/address.service");
+const idempotency = require("../services/idempotency.service");
+const { validateAddress, firstError } = require("../utils/address-validation");
 
 
 // ==========================================
@@ -13,7 +16,7 @@ const { describeError } = require("../utils/safe-log");
 
 const createOrder = async (req, res) => {
   try {
-    const { paymentMethod, shippingAddress } = req.body;
+    const { paymentMethod, shippingAddress, addressId } = req.body;
 
     if (!paymentMethod) {
       return res.status(400).json({
@@ -39,68 +42,55 @@ const createOrder = async (req, res) => {
       });
     }
 
-    if (!shippingAddress) {
-      return res.status(400).json({
-        success: false,
-        message: "Shipping address is required.",
-      });
-    }
-
-    const requiredFields = [
-      "name",
-      "phone",
-      "pincode",
-      "address",
-      "city",
-      "state",
-    ];
-
-    if (typeof shippingAddress !== "object" || Array.isArray(shippingAddress)) {
-      return res.status(400).json({
-        success: false,
-        message: "Shipping address is invalid.",
-      });
-    }
-
-    for (const field of requiredFields) {
-      if (!shippingAddress[field]) {
-        return res.status(400).json({
-          success: false,
-          message: `${field} is required.`,
-        });
+    // The address is either a SAVED one (addressId: checked to belong to this customer) or typed
+    // details. Either way it is validated and normalised on the server before an order exists.
+    let rawAddress = shippingAddress;
+    if (addressId != null) {
+      if (typeof addressId !== "string" || addressId.length > 100) {
+        return res.status(400).json({ success: false, message: "Shipping address is invalid." });
       }
-
-      // Plain, bounded strings only (no objects / arrays smuggled into SQL params).
-      if (
-        typeof shippingAddress[field] !== "string" ||
-        shippingAddress[field].length > (field === "address" ? 500 : 100)
-      ) {
-        return res.status(400).json({
-          success: false,
-          message: `${field} is invalid.`,
-        });
+      try {
+        rawAddress = await addressService.getAddressById(req.user.id, addressId);
+      } catch (_error) {
+        return res.status(404).json({ success: false, message: "That address was not found. Please choose another." });
       }
     }
 
-    if (!/^\d{6}$/.test(shippingAddress.pincode.trim())) {
+    if (!rawAddress || typeof rawAddress !== "object" || Array.isArray(rawAddress)) {
+      return res.status(400).json({ success: false, message: "Shipping address is required." });
+    }
+
+    const { value: cleanAddress, errors: addressErrors } = validateAddress(rawAddress);
+    if (firstError(addressErrors)) {
       return res.status(400).json({
         success: false,
-        message: "Enter a valid 6-digit pincode.",
+        code: "ADDRESS_INVALID",
+        message: firstError(addressErrors),
+        fields: addressErrors,
       });
     }
 
-    if (!/^[0-9+()\-\s]{7,20}$/.test(shippingAddress.phone.trim())) {
-      return res.status(400).json({
-        success: false,
-        message: "Enter a valid phone number.",
-      });
+    const key = req.headers?.["idempotency-key"] || req.body?.idempotencyKey || null;
+    if (key != null && !idempotency.isValidKey(key)) {
+      return res.status(400).json({ success: false, message: "Invalid idempotency key." });
     }
 
-    const result = await orderService.createOrder({
-      userId: req.user.id,
-      paymentMethod,
-      shippingAddress,
-    });
+    const placeOrder = () =>
+      orderService.createOrder({
+        userId: req.user.id,
+        paymentMethod,
+        shippingAddress: cleanAddress,
+        expectedTotal: req.body?.expectedTotal ?? null,
+      });
+
+    const { result, replayed } = key
+      ? await idempotency.once(req.user.id, key, placeOrder)
+      : { result: await placeOrder(), replayed: false };
+
+    // A repeat of an order that already exists: same answer, and no second audit entry or e-mail.
+    if (replayed) {
+      return res.status(200).json({ success: true, message: "Order already created.", replayed: true, order: result });
+    }
 
     // Every order placed by a customer goes in the audit trail (record() never throws).
     await audit.record({
@@ -138,6 +128,18 @@ const createOrder = async (req, res) => {
   } catch (error) {
     console.error("Create Order Error:", describeError(error));
 
+    // Deliberate, customer-safe conflicts (price changed, out of stock, COD limit) say exactly what
+    // happened and carry a code the storefront can act on.
+    if (error && error.code && error.statusCode >= 400 && error.statusCode < 500 && typeof error.code === "string" && /^[A-Z_]+$/.test(error.code)) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: publicMessage(error),
+        ...(error.currentTotal != null ? { currentTotal: error.currentTotal } : {}),
+        ...(error.items ? { items: error.items } : {}),
+      });
+    }
+
     return res.status(400).json({
       success: false,
       message: publicMessage(error),
@@ -145,6 +147,20 @@ const createOrder = async (req, res) => {
   }
 };
 
+
+// ==========================================
+// INVOICE (data; the storefront renders the printable page, because this API's CSP forbids inline styles)
+// ==========================================
+
+const getInvoice = async (req, res) => {
+  try {
+    const invoice = await require("../services/invoice.service").getInvoiceForCustomer(req.user.id, req.params.orderId);
+    return res.status(200).json({ success: true, invoice });
+  } catch (error) {
+    const status = error.statusCode || 400;
+    return res.status(status).json({ success: false, code: error.code, message: publicMessage(error) });
+  }
+};
 
 // ==========================================
 // GET MY ORDERS
@@ -357,6 +373,7 @@ const retryCancellationRefund = async (req, res) => {
 
 
 module.exports = {
+  getInvoice,
   createOrder,
   getMyOrders,
   getOrderById,

@@ -35,6 +35,9 @@ const createOrder = async ({
   userId,
   paymentMethod,
   shippingAddress,
+  // What the customer was SHOWN (rupees). Display only: it is never used to price anything, only
+  // compared with the server's own total so a price change mid-checkout is announced, not silent.
+  expectedTotal = null,
 }) => {
   const method = String(paymentMethod || "").toLowerCase();
 
@@ -125,12 +128,23 @@ const createOrder = async ({
     // 3. CHECK INVENTORY
     // --------------------------------------
 
-    for (const item of cartItems) {
-      if (item.inventory < item.quantity) {
-        throw new Error(
-          `Insufficient inventory for ${item.product_name} (${item.size}/${item.color}).`
-        );
-      }
+    const short = cartItems.filter((item) => item.inventory < item.quantity);
+    if (short.length > 0) {
+      const error = new Error(
+        short.length === 1
+          ? `${short[0].product_name} (${short[0].size}/${short[0].color}) is no longer available in the quantity you chose. Please update your bag.`
+          : "Some items in your bag are no longer available in the quantity you chose. Please update your bag."
+      );
+      error.statusCode = 409;
+      error.code = "OUT_OF_STOCK";
+      error.items = short.map((item) => ({
+        name: item.product_name,
+        size: item.size,
+        color: item.color,
+        requested: Number(item.quantity),
+        available: Math.max(0, Number(item.inventory) || 0),
+      }));
+      throw error;
     }
 
     // --------------------------------------
@@ -234,6 +248,7 @@ const createOrder = async ({
       {
         freeShipping: memberPricing.member?.freeDelivery === true,
         cod: !isOnline,
+        lines: cartItems.map((item) => ({ unitPrice: item.price_snapshot, quantity: item.quantity })),
       }
     );
 
@@ -244,6 +259,21 @@ const createOrder = async ({
       limitError.statusCode = 400;
       limitError.code = "COD_LIMIT_EXCEEDED";
       throw limitError;
+    }
+
+    // The browser showed a different total than the one the server just worked out (a price, member
+    // discount or coupon changed while the customer was checking out): nothing is created, the customer
+    // is told, and sees the new summary before confirming.
+    if (expectedTotal != null && Number.isFinite(Number(expectedTotal))) {
+      if (Math.round(Number(expectedTotal) * 100) !== Math.round(totalAmount * 100)) {
+        const changed = new Error(
+          "Prices in your bag changed while you were checking out. Please review the updated total and place your order again."
+        );
+        changed.statusCode = 409;
+        changed.code = "PRICE_CHANGED";
+        changed.currentTotal = totalAmount;
+        throw changed;
+      }
     }
 
     // --------------------------------------
@@ -495,6 +525,8 @@ const createOrder = async ({
     return {
       id: orderId,
       orderNumber,
+      // Computed here (server-side) so the confirmation page and e-mail quote the same dates.
+      estimatedDelivery: require("../utils/delivery-estimate").estimate(),
       status: isOnline ? "Processing" : "Confirmed",
       paymentMethod: method,
       paymentStatus: "Pending",
@@ -676,6 +708,8 @@ const getOrderById = async (userId, orderId) => {
 
   return {
     ...visible,
+    // True when the GST is already inside the prices (orders placed under inclusive mode).
+    tax_included: !require("./refund-calc.service").taxIsAdditive(orderRows[0]),
     items: withUnitStates(itemRows, await unitStatesFor(pool, [orderId])),
   };
 };
@@ -1708,6 +1742,15 @@ const updateOrderStatus = async (
         "RETURN_IN_PROGRESS"
       );
     }
+  }
+
+  // Forward-only lifecycle (utils/order-state.js): nobody can move an order backwards or skip out of a final state.
+  if (!require("../utils/order-state").canTransition(current.status, status)) {
+    throw orderError(
+      `An order that is ${current.status} cannot be changed to ${status}.`,
+      409,
+      "INVALID_TRANSITION"
+    );
   }
 
   // Cancelling must restore stock (and refund a paid online order).

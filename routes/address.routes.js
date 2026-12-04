@@ -13,7 +13,18 @@ const {
   authenticateToken,
 } = require("../middleware/auth.middleware");
 
+const { rateLimit, perUser } = require("../middleware/security.middleware");
+
 const addressRouter = express.Router();
+
+// Writes are throttled per account (address spam, scripted edits). Reads use the general API ceiling.
+const addressWriteLimiter = rateLimit({
+  name: "address-write",
+  windowMs: 60 * 1000,
+  max: 20,
+  keyFn: perUser,
+  message: "Too many address changes. Please wait a moment and try again.",
+});
 
 // ==========================================
 // CUSTOMER ADDRESS ROUTES
@@ -40,6 +51,7 @@ addressRouter.post(
   "/",
   authenticateToken,
   authorizeRoles("customer"),
+  addressWriteLimiter,
   createAddress
 );
 
@@ -48,6 +60,7 @@ addressRouter.put(
   "/:addressId",
   authenticateToken,
   authorizeRoles("customer"),
+  addressWriteLimiter,
   updateAddress
 );
 
@@ -56,6 +69,7 @@ addressRouter.patch(
   "/:addressId/default",
   authenticateToken,
   authorizeRoles("customer"),
+  addressWriteLimiter,
   setDefaultAddress
 );
 
@@ -64,6 +78,7 @@ addressRouter.delete(
   "/:addressId",
   authenticateToken,
   authorizeRoles("customer"),
+  addressWriteLimiter,
   deleteAddress
 );
 

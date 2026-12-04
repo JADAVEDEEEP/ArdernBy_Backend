@@ -15,7 +15,7 @@ const LINES = [
   { id: "a", product_name: "Tee", quantity: 2, unit_price: 500 },
   { id: "b", product_name: "Hoodie", quantity: 1, unit_price: 1000 },
 ];
-const totals = calculateOrderTotals(2000, 0, { cod: true });
+const totals = calculateOrderTotals(2000, 0, { cod: true, mode: "exclusive" });
 const COD_ORDER = {
   discount_amount: 0,
   tax_amount: totals.taxAmount,
@@ -90,7 +90,7 @@ test("a seller-fault refund still cannot exceed what was paid", () => {
 });
 
 test("a member's free-shipping order has no shipping to refund", () => {
-  const free = calculateOrderTotals(2000, 0, { cod: true, freeShipping: true });
+  const free = calculateOrderTotals(2000, 0, { cod: true, freeShipping: true, mode: "exclusive" });
   const order = { ...COD_ORDER, shipping_amount: free.shippingAmount, total_amount: free.totalAmount };
   const r = refund(order, [{ orderItemId: "a", quantity: 2 }, { orderItemId: "b", quantity: 1 }], { sellerFault: true });
   assert.equal(r.shipping, 0);

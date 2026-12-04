@@ -670,7 +670,10 @@ const priceCart = async (userId, items, couponCode) => {
       }
     }
 
-    const totals = calculateOrderTotals(subtotal, couponDiscount, { freeShipping: priced.member.freeDelivery });
+    const totals = calculateOrderTotals(subtotal, couponDiscount, {
+      freeShipping: priced.member.freeDelivery,
+      lines: lines.map((l) => ({ unitPrice: l.memberPrice, quantity: l.quantity })),
+    });
     return {
       member: { planName: priced.member.planName, planSlug: priced.member.planSlug, freeDelivery: priced.member.freeDelivery },
       memberPrices: Object.fromEntries(lines.map((l) => [l.id, l.memberPrice])),

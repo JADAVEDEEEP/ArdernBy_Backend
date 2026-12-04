@@ -634,7 +634,9 @@ const updateCartCoupon = async (userId, couponCode) => {
   const cart = await getCart(userId);
 
   // Same totals the order uses: GST on (subtotal - discount), shipping on subtotal.
-  const totals = calculateOrderTotals(subtotal, couponResult.discount);
+  const totals = calculateOrderTotals(subtotal, couponResult.discount, {
+    lines: itemRows.map((item) => ({ unitPrice: item.price_snapshot, quantity: item.quantity })),
+  });
 
   return {
     ...cart,

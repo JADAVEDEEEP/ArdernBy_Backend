@@ -5,6 +5,7 @@ const returnService = require("../services/return.service");
 const cancellationService = require("../services/cancellation.service");
 const { publicMessage } = require("../utils/public-error");
 const { describeError } = require("../utils/safe-log");
+const { captureException } = require("../utils/monitor");
 
 const isText = (value) => typeof value === "string" && value.length > 0 && value.length <= 200;
 
@@ -146,6 +147,19 @@ const razorpayWebhook = async (req, res) => {
     }
   }
 
+  if (event.event === "payment.failed") {
+    const failed = event.payload?.payment?.entity;
+    try {
+      const result = await paymentService.settleWebhookFailure({ razorpayOrderId: failed?.order_id, paymentId: failed?.id });
+      console.log("Razorpay webhook | event:", eventId, "| payment.failed | order:", failed?.order_id, "|", result.outcome || result.reason);
+      return res.status(200).json({ success: true, ...result });
+    } catch (error) {
+      console.error("Razorpay webhook failed | event:", eventId, "|", error.message);
+    captureException(error, { where: "razorpay-webhook", requestId: req.id });
+      return res.status(500).json({ success: false, message: "Could not process the event." });
+    }
+  }
+
   if (event.event !== "payment.captured" && event.event !== "order.paid") {
     // Valid and signed, just not something that changes an order here.
     return res.status(200).json({ success: true, ignored: event.event || null });
@@ -177,6 +191,7 @@ const razorpayWebhook = async (req, res) => {
   } catch (error) {
     // A 5xx makes Razorpay retry; settling is idempotent, so that is safe.
     console.error("Razorpay webhook failed | event:", eventId, "|", error.message);
+    captureException(error, { where: "razorpay-webhook", requestId: req.id });
     return res.status(500).json({ success: false, message: "Could not process the event." });
   }
 };

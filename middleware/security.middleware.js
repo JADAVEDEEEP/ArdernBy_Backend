@@ -38,7 +38,7 @@ const corsOptions = () => {
     // Cookie sessions: the browser may send the HttpOnly cookies, but ONLY from the sites above.
     // (With CORS_ORIGINS unset none of this applies: credentials are never allowed to "any site".)
     credentials: true,
-    allowedHeaders: ["Content-Type", "Authorization", "X-Auth-Mode", "X-CSRF-Token"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Auth-Mode", "X-CSRF-Token", "Idempotency-Key"],
     maxAge: 600,
   };
 };

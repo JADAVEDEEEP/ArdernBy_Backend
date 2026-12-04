@@ -1,6 +1,8 @@
 const addressService = require("../services/address.service");
 const { publicMessage } = require("../utils/public-error");
 const { describeError } = require("../utils/safe-log");
+const { validateAddress, firstError, clean } = require("../utils/address-validation");
+const { checkPincodeState } = require("../services/pincode.service");
 
 // ==========================================
 // GET ALL ADDRESSES
@@ -55,18 +57,23 @@ const getAddressById = async (req, res) => {
   }
 };
 
-// Shape check before anything reaches the service: every text field must be a plain string
-// of a sane length (objects / arrays / huge strings are refused instead of hitting the DB).
-const ADDRESS_LIMITS = { name: 100, phone: 20, pincode: 10, address: 500, city: 100, state: 100, addressType: 30 };
+// Everything is validated and normalised here, on the server, before anything reaches the service
+// (names, a real 10-digit Indian mobile, 6-digit pincode, lengths, control characters, and the
+// pincode against the state when the lookup is available; a lookup outage never blocks the customer).
+const ADDRESS_TYPES = ["Home", "Work", "Other"];
 
-const addressShapeProblem = (body) => {
-  for (const [field, max] of Object.entries(ADDRESS_LIMITS)) {
-    const value = body?.[field];
-    if (value == null) continue;
-    if (typeof value !== "string" || value.length > max) return `${field} is invalid.`;
-  }
-  if (body?.pincode != null && !/^\d{6}$/.test(String(body.pincode).trim())) return "Enter a valid 6-digit pincode.";
-  return null;
+const prepareAddress = async (body) => {
+  const { value, errors } = validateAddress(body);
+  const problem = firstError(errors);
+  if (problem) return { problem };
+
+  const rawType = typeof body?.addressType === "string" ? clean(body.addressType) : "Home";
+  const addressType = ADDRESS_TYPES.find((t) => t.toLowerCase() === rawType.toLowerCase()) || "Other";
+
+  const check = await checkPincodeState(value);
+  if (check.checked && !check.ok) return { problem: check.message };
+
+  return { value: { ...value, addressType } };
 };
 
 // ==========================================
@@ -77,37 +84,13 @@ const createAddress = async (req, res) => {
   try {
     const userId = req.user.id;
 
-    const shapeProblem = addressShapeProblem(req.body);
-    if (shapeProblem) {
-      return res.status(400).json({ success: false, message: shapeProblem });
+    const prepared = await prepareAddress(req.body);
+    if (prepared.problem) {
+      return res.status(400).json({ success: false, message: prepared.problem });
     }
 
-    const {
-      name,
-      phone,
-      pincode,
-      address,
-      city,
-      state,
-      addressType,
-      isDefault,
-      latitude,
-      longitude,
-    } = req.body;
-
-    if (
-      !name ||
-      !phone ||
-      !pincode ||
-      !address ||
-      !city ||
-      !state
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "All required address fields are required.",
-      });
-    }
+    const { name, phone, pincode, address, city, state, addressType } = prepared.value;
+    const { isDefault, latitude, longitude } = req.body;
 
     const newAddress = await addressService.createAddress(
       userId,
@@ -146,26 +129,16 @@ const createAddress = async (req, res) => {
 
 const updateAddress = async (req, res) => {
   try {
-    const shapeProblem = addressShapeProblem(req.body);
-    if (shapeProblem) {
-      return res.status(400).json({ success: false, message: shapeProblem });
+    const prepared = await prepareAddress(req.body);
+    if (prepared.problem) {
+      return res.status(400).json({ success: false, message: prepared.problem });
     }
 
     const userId = req.user.id;
     const { addressId } = req.params;
 
-    const {
-      name,
-      phone,
-      pincode,
-      address,
-      city,
-      state,
-      addressType,
-      isDefault,
-      latitude,
-      longitude,
-    } = req.body;
+    const { name, phone, pincode, address, city, state, addressType } = prepared.value;
+    const { isDefault, latitude, longitude } = req.body;
 
     const updatedAddress =
       await addressService.updateAddress(

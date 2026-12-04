@@ -17,6 +17,8 @@ const adminRouter = require("./routes/admin.routes");
 const returnRouter = require("./routes/return.routes");
 const bannerRouter = require("./routes/banner.routes");
 const { describeError } = require("./utils/safe-log");
+const { requestContext } = require("./middleware/request-context");
+const { captureException } = require("./utils/monitor");
 const {
   corsOptions,
   securityHeaders,
@@ -33,6 +35,15 @@ app.disable("x-powered-by");
 // Wrong value = wrong client IPs = rate limits that count the proxy instead of the visitor.
 app.set("trust proxy", Math.max(1, Number(process.env.TRUST_PROXY_HOPS) || 1));
 
+// HTTPS only in production (the host terminates TLS and tells us the original scheme).
+app.use((req, res, next) => {
+  if (process.env.NODE_ENV === "production" && req.headers["x-forwarded-proto"] === "http") {
+    return res.redirect(308, `https://${req.headers.host}${req.originalUrl}`);
+  }
+  next();
+});
+
+app.use(requestContext);
 app.use(securityHeaders);
 app.use(cors(corsOptions()));
 app.use(
@@ -95,6 +106,7 @@ app.use("/api/subscriptions", subscriptionRouter);
 app.use("/api/membership", require("./routes/membership.routes"));
 app.use("/api/addresses", addressRoutes);
 app.use("/api/orders", orderRoutes);
+app.use("/api/delivery", require("./routes/delivery.routes"));
 app.post("/api/payments/razorpay/webhook", require("./controller/payment.controller").razorpayWebhook);
 app.post("/api/payments/razorpayx/webhook", require("./controller/payment.controller").razorpayxWebhook);
 app.use("/api/payments", paymentRoutes);
@@ -135,6 +147,7 @@ app.use((error, req, res, next) => {
   }
 
   console.error("Unhandled error:", describeError(error, { stack: true }));
+  captureException(error, { where: "unhandled", requestId: req.id, userId: req.user?.id });
   return res.status(500).json({ success: false, message: "Something went wrong." });
 });
 

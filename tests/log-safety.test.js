@@ -36,3 +36,11 @@ test("stack traces (file:line only) are available for unexpected errors and carr
   assert.doesNotMatch(text, /secret@example\.com/);
   assert.match(text, /at /);
 });
+
+test("Indian phone numbers are masked in every common format", () => {
+  for (const phone of ["9876543210", "+91 98765 43210", "+919876543210", "09876543210", "98765-43210"]) {
+    const text = describeError(new Error(`Could not text ${phone} about order`));
+    assert.doesNotMatch(text, /98765|43210/, phone);
+    assert.match(text, /\[phone\]/);
+  }
+});

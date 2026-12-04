@@ -68,6 +68,10 @@ const sendOrderConfirmation = async (orderId) => {
         orderId: order.id,
         orderNumber: order.order_number,
         placedAt: order.created_at,
+        estimatedDelivery: (() => {
+          const eta = require("../utils/delivery-estimate");
+          return eta.label(eta.estimate({ from: new Date(order.created_at) }));
+        })(),
         paymentMethod: lc(order.payment_method),
         lines: items.map((item) => ({
           name: item.product_name,
@@ -80,6 +84,7 @@ const sendOrderConfirmation = async (orderId) => {
         shipping: Number(order.shipping_amount),
         discount: Number(order.discount_amount),
         tax: Number(order.tax_amount),
+        taxIncluded: !require("./refund-calc.service").taxIsAdditive(order),
         codFee: Number(order.cod_fee || 0) + Number(order.cod_fee_tax || 0),
         total: Number(order.total_amount),
         couponCode: order.coupon_code,

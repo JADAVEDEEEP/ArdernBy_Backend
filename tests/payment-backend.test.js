@@ -113,6 +113,14 @@ const pool = {
       return [{ affectedRows: o ? 1 : 0 }];
     }
 
+    if (t.startsWith("update orders set updated_at = utc_timestamp(6), payment_status = 'failed' where payment_order_id = ?")) {
+      const o = orders.find(
+        (x) => x.payment_order_id === p[0] && x.payment_method === "online" && x.payment_status.toLowerCase() === "pending"
+      );
+      if (o) o.payment_status = "Failed";
+      return [{ affectedRows: o ? 1 : 0 }];
+    }
+
     if (
       t.startsWith(
         "select id, order_number, status, payment_method, payment_status, total_amount, payment_order_id, payment_id from orders where payment_order_id = ?"
@@ -669,4 +677,54 @@ test("webhook endpoint: signed request settles the order, bad or missing signatu
     await new Promise((resolve) => server.close(resolve));
     delete process.env.RAZORPAY_WEBHOOK_SECRET;
   }
+});
+
+
+/* ---------------------------------------------------------------------------
+ *  Webhook ordering and replays
+ * ------------------------------------------------------------------------- */
+
+test("webhook payment.failed marks a pending order Failed once; a replay changes nothing", async () => {
+  await paymentService.createPaymentOrder({ userId: "u1", orderId: "o1" });
+  const first = await paymentService.settleWebhookFailure({ razorpayOrderId: "order_RZP1" });
+  assert.deepEqual(first, { handled: true, outcome: "failed" });
+  assert.equal(orders[0].payment_status, "Failed");
+  assert.deepEqual(await paymentService.settleWebhookFailure({ razorpayOrderId: "order_RZP1" }), { handled: true, outcome: "already_failed" });
+});
+
+test("out of order: payment.failed arriving AFTER payment.captured never downgrades a paid order", async () => {
+  await paymentService.createPaymentOrder({ userId: "u1", orderId: "o1" });
+  await paymentService.settleWebhookPayment({ razorpayOrderId: "order_RZP1", paymentId: "pay_OK", amountPaise: 123450 });
+  const late = await paymentService.settleWebhookFailure({ razorpayOrderId: "order_RZP1" });
+  assert.deepEqual(late, { handled: true, outcome: "ignored_after_paid" });
+  assert.equal(orders[0].payment_status, "Paid");
+  assert.equal(orders[0].status, "Confirmed");
+});
+
+test("out of order: payment.captured arriving AFTER an earlier payment.failed still completes the order", async () => {
+  await paymentService.createPaymentOrder({ userId: "u1", orderId: "o1" });
+  await paymentService.settleWebhookFailure({ razorpayOrderId: "order_RZP1" }); // first attempt failed
+  assert.equal(orders[0].payment_status, "Failed");
+  const retried = await paymentService.settleWebhookPayment({ razorpayOrderId: "order_RZP1", paymentId: "pay_RETRY", amountPaise: 123450 });
+  assert.deepEqual(retried, { handled: true, outcome: "paid" });
+  assert.equal(orders[0].payment_status, "Paid");
+  assert.equal(variants[0].inventory, 3);
+});
+
+test("order.paid and payment.captured for the same payment take stock only once", async () => {
+  await paymentService.createPaymentOrder({ userId: "u1", orderId: "o1" });
+  const args = { razorpayOrderId: "order_RZP1", paymentId: "pay_BOTH", amountPaise: 123450 };
+  // (Truly parallel deliveries are covered with row locks in payment-concurrency.test.js.)
+  const a = await paymentService.settleWebhookPayment(args); // payment.captured
+  const b = await paymentService.settleWebhookPayment(args); // order.paid for the same payment
+  assert.deepEqual([a.outcome, b.outcome], ["paid", "already_paid"]);
+  assert.equal(variants[0].inventory, 3);
+});
+
+test("webhook failures for unknown orders and COD orders are ignored", async () => {
+  assert.deepEqual(await paymentService.settleWebhookFailure({ razorpayOrderId: "order_NOPE" }), { handled: false, reason: "unknown_order" });
+  assert.deepEqual(await paymentService.settleWebhookFailure({}), { handled: false, reason: "missing_ids" });
+  orders[0].payment_method = "cod";
+  orders[0].payment_order_id = "order_RZP1";
+  assert.deepEqual(await paymentService.settleWebhookFailure({ razorpayOrderId: "order_RZP1" }), { handled: false, reason: "not_online" });
 });

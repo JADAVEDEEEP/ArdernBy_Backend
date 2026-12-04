@@ -10,6 +10,8 @@
 
 const EMAIL = /[^\s'"<>(),;:]+@[^\s'"<>(),;:]+/g;
 const LONG_TOKEN = /\b[A-Za-z0-9_\-+/=.]{32,}\b/g;
+// Indian mobile numbers (with or without +91 / 0): must never reach a log line.
+const PHONE = /(?<!\d)(?:\+?91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}(?!\d)/g;
 const CODE = /\b\d{6}\b/g;
 const CARD = /\b\d{13,19}\b/g;
 
@@ -17,6 +19,7 @@ const mask = (text) =>
   String(text)
     .replace(EMAIL, "[email]")
     .replace(CARD, "[number]")
+    .replace(PHONE, "[phone]")
     .replace(LONG_TOKEN, "[token]")
     .replace(CODE, "[code]");
 

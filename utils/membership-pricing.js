@@ -1,5 +1,5 @@
 // Pure member-price maths. The server is the only place that decides what is payable.
-const { roundMoney } = require("./pricing");
+const { roundMoney, roundRupee } = require("./pricing");
 
 const DEFAULT_MAX_TOTAL_DISCOUNT_PERCENT = 60;
 
@@ -20,18 +20,19 @@ const memberUnitPrice = ({ price, mrp, discountPercent, rule, maxTotalDiscountPe
 
   const candidate =
     rule && rule.member_price != null
-      ? roundMoney(Number(rule.member_price))
-      : roundMoney(base * (1 - Number(discountPercent || 0) / 100));
+      ? roundRupee(Number(rule.member_price))
+      : roundRupee(base * (1 - Number(discountPercent || 0) / 100));
 
   let result = Math.min(base, candidate);
 
   const list = Number(mrp);
   const cap = Number(maxTotalDiscountPercent ?? DEFAULT_MAX_TOTAL_DISCOUNT_PERCENT);
   if (Number.isFinite(list) && list > 0 && Number.isFinite(cap)) {
-    result = Math.max(result, roundMoney(list * (1 - cap / 100)));
+    result = Math.max(result, roundRupee(list * (1 - cap / 100)));
   }
 
-  return roundMoney(Math.min(base, result));
+  // Whole rupees, but never above the product's own selling price.
+  return Math.min(base, roundRupee(result));
 };
 
 // Coupon discount that keeps (list price - payable) within the cap. listSubtotal = sum of mrp * qty.
@@ -40,7 +41,7 @@ const capCouponDiscount = ({ couponDiscount, listSubtotal, payableSubtotal, maxT
   const allowedTotal = roundMoney((Number(listSubtotal) * cap) / 100);
   const alreadyGiven = Math.max(0, Number(listSubtotal) - Number(payableSubtotal));
   const room = Math.max(0, roundMoney(allowedTotal - alreadyGiven));
-  return roundMoney(Math.min(Number(couponDiscount) || 0, room));
+  return roundRupee(Math.min(Number(couponDiscount) || 0, room));
 };
 
 module.exports = { DEFAULT_MAX_TOTAL_DISCOUNT_PERCENT, memberUnitPrice, capCouponDiscount };

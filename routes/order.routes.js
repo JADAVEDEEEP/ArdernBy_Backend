@@ -3,6 +3,7 @@ const refundSync = require("../controller/refund-sync.controller");
 
 const {
   createOrder,
+  getInvoice,
   getMyOrders,
   getOrderById,
   cancelOrder,
@@ -52,6 +53,14 @@ orderRouter.get(
   authenticateToken,
   authorizeRoles("customer"),
   getMyOrders
+);
+
+// GST invoice data for one of my orders
+orderRouter.get(
+  "/:orderId/invoice",
+  authenticateToken,
+  authorizeRoles("customer"),
+  getInvoice
 );
 
 // Single order

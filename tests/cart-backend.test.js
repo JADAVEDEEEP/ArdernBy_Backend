@@ -120,7 +120,7 @@ test("coupon is stored per account and never shared between carts", async () => 
   assert.equal(cartB.body.cart.coupon_code, null);
 });
 
-test("coupon response totals match order totals (GST once, no double count)", async () => {
+test("coupon response totals match order totals (GST is inside the price, never added again)", async () => {
   const scenarios = [
     { lines: [["v1", 1]], code: "SAVE10" },
     { lines: [["v1", 2], ["v3", 3]], code: "SAVE10" },
@@ -149,13 +149,14 @@ test("coupon response totals match order totals (GST once, no double count)", as
       subtotal
     );
     const shipping = 49; // flat for non-members, no free-shipping threshold
-    const gst = Math.round((subtotal - discount) * 0.05);
+    // GST is inside the prices (inclusive mode): total = goods + shipping, GST is only extracted.
+    const gst = (subtotal - discount) * 5 / 105;
 
     assert.equal(res.body.subtotal, subtotal);
     assert.equal(res.body.discount, discount);
     assert.equal(res.body.shipping, shipping);
-    assert.equal(res.body.tax, gst);
-    assert.equal(res.body.total, subtotal - discount + shipping + gst);
+    assert.ok(Math.abs(res.body.tax - gst) <= 0.03, `tax ${res.body.tax} vs ${gst}`);
+    assert.equal(res.body.total, subtotal - discount + shipping);
     assert.deepEqual(
       calculateOrderTotals(subtotal, calculateCouponDiscount(coupon, subtotal)).totalAmount,
       res.body.total

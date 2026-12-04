@@ -28,9 +28,9 @@ test("member price: 15% off the selling price, rule override, exclusion, never a
 test("member price applies on top of a sale price (additional 15%), once", () => {
   // The four live products: selling price / MRP.
   assert.equal(memberUnitPrice({ price: 1000, mrp: 1200, discountPercent: 15 }), 850);
-  assert.equal(memberUnitPrice({ price: 1199, mrp: 1799, discountPercent: 15 }), 1019.15);
-  assert.equal(memberUnitPrice({ price: 899, mrp: 1399, discountPercent: 15 }), 764.15);
-  assert.equal(memberUnitPrice({ price: 1290, mrp: 1380, discountPercent: 15 }), 1096.5);
+  assert.equal(memberUnitPrice({ price: 1199, mrp: 1799, discountPercent: 15 }), 1019);
+  assert.equal(memberUnitPrice({ price: 899, mrp: 1399, discountPercent: 15 }), 764);
+  assert.equal(memberUnitPrice({ price: 1290, mrp: 1380, discountPercent: 15 }), 1097);
   // Applying it to its own result is the caller's bug; the function is not idempotent by design,
   // so the callers must always pass the product's selling price (covered by the cart/order tests).
 });
@@ -58,7 +58,7 @@ test("shipping: flat Rs 49 for non-members at ANY order value, free for members"
     assert.equal(calculateOrderTotals(subtotal, 10).shippingAmount, 49);
   }
   assert.equal(calculateOrderTotals(0, 0).shippingAmount, 0);
-  assert.equal(calculateOrderTotals(1000, 0).totalAmount, 1000 + 49 + 50);
+  assert.equal(calculateOrderTotals(1000, 0, { mode: "exclusive" }).totalAmount, 1000 + 49 + 50);
 });
 
 test("purchase policy: new / renew / blocked (no tiers)", () => {

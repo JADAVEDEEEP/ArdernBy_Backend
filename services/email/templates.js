@@ -119,6 +119,7 @@ const TEMPLATES = {
           ["Order", d.orderNumber],
           ["Placed", formatDate(d.placedAt, true)],
           ["Payment", online ? "Paid online" : "Cash on delivery"],
+          ...(d.estimatedDelivery ? [["Estimated delivery", d.estimatedDelivery]] : []),
         ]),
         blocks.summary(d),
         blocks.details([["Delivering to", address]]),

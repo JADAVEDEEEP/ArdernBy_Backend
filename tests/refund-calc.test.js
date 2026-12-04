@@ -74,7 +74,7 @@ test("randomised: any way of splitting any order into partial refunds adds up ex
     }));
     const subtotal = Math.round(lines.reduce((s, l) => s + l.unit_price * l.quantity, 0) * 100) / 100;
     const coupon = rnd(3) === 0 ? 0 : Math.round(subtotal * (rnd(30) / 100) * 100) / 100;
-    const t = calculateOrderTotals(subtotal, coupon);
+    const t = calculateOrderTotals(subtotal, coupon, { mode: "exclusive" });
     const order = {
       subtotal: t.subtotal, discount_amount: t.discountAmount, tax_amount: t.taxAmount, shipping_amount: t.shippingAmount, total_amount: t.totalAmount,
     };

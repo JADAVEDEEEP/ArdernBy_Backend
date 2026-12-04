@@ -101,7 +101,7 @@ const detailTable = (rows) => {
 };
 
 // Order lines + totals. lines: [{ name, size, color, quantity, unitPrice }]
-const orderSummary = ({ lines = [], subtotal, discount, couponCode, shipping, tax, codFee, total }) => {
+const orderSummary = ({ lines = [], subtotal, discount, couponCode, shipping, tax, taxIncluded, codFee, total }) => {
   const rows = lines
     .map((line) => {
       const details = [line.size && `Size ${line.size}`, line.color].filter(Boolean).join(" · ");
@@ -123,7 +123,7 @@ const orderSummary = ({ lines = [], subtotal, discount, couponCode, shipping, ta
     subtotal != null ? totalRow("Subtotal", money(subtotal)) : "",
     Number(discount) > 0 ? totalRow(`Discount${couponCode ? ` (${couponCode})` : ""}`, "-" + money(discount)) : "",
     shipping != null ? totalRow("Shipping", Number(shipping) > 0 ? money(shipping) : "Free") : "",
-    Number(tax) > 0 ? totalRow("GST", money(tax)) : "",
+    Number(tax) > 0 ? totalRow(taxIncluded ? "GST (included in prices)" : "GST", money(tax)) : "",
     Number(codFee) > 0 ? totalRow("COD handling fee (incl. GST)", money(codFee)) : "",
     total != null ? totalRow("Total", money(total), true) : "",
   ].join("");
@@ -146,7 +146,7 @@ const textDetails = (rows) =>
     .map(([label, value]) => `${label}: ${value}`)
     .join("\n");
 
-const textOrderSummary = ({ lines = [], subtotal, discount, couponCode, shipping, tax, codFee, total }) =>
+const textOrderSummary = ({ lines = [], subtotal, discount, couponCode, shipping, tax, taxIncluded, codFee, total }) =>
   [
     "Items",
     ...lines.map((line) => {
@@ -157,7 +157,7 @@ const textOrderSummary = ({ lines = [], subtotal, discount, couponCode, shipping
     subtotal != null ? `Subtotal: ${money(subtotal)}` : "",
     Number(discount) > 0 ? `Discount${couponCode ? ` (${couponCode})` : ""}: -${money(discount)}` : "",
     shipping != null ? `Shipping: ${Number(shipping) > 0 ? money(shipping) : "Free"}` : "",
-    Number(tax) > 0 ? `GST: ${money(tax)}` : "",
+    Number(tax) > 0 ? `${taxIncluded ? "GST (included in prices)" : "GST"}: ${money(tax)}` : "",
     Number(codFee) > 0 ? `COD handling fee (incl. GST): ${money(codFee)}` : "",
     total != null ? `Total: ${money(total)}` : "",
   ]

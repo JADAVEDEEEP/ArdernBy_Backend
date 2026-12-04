@@ -48,11 +48,30 @@ const largestRemainder = (total, weights) => {
   return parts;
 };
 
+// Was this order's GST ADDED on top of the prices (old orders, exclusive mode), or already
+// INSIDE them (inclusive mode)? Worked out from the stored amounts, so orders placed under either
+// rule are refunded correctly without any extra column:
+//   additive:  total = subtotal - discount + shipping + tax + COD fee + COD fee tax
+//   inclusive: total = subtotal - discount + shipping + COD fee            (tax is inside)
+// With no tax, or amounts missing, it makes no difference; "additive" is the legacy behaviour.
+const taxIsAdditive = (order) => {
+  const tax = toPaise(order.tax_amount);
+  if (tax === 0 || order.subtotal == null || order.total_amount == null) return true;
+  const base = toPaise(order.subtotal) - toPaise(order.discount_amount) + toPaise(order.shipping_amount) + toPaise(order.cod_fee);
+  const additive = base + tax + toPaise(order.cod_fee_tax);
+  const inclusive = base + toPaise(order.cod_fee_tax);
+  const total = toPaise(order.total_amount);
+  if (additive === total) return true;
+  if (inclusive === total) return false;
+  return true;
+};
+
 // What each order line contributed, in paise.
 const allocate = (order, lines) => {
   const gross = lines.map((line) => toPaise(line.unit_price) * Number(line.quantity));
   const discounts = largestRemainder(toPaise(order.discount_amount), gross);
-  const taxes = largestRemainder(toPaise(order.tax_amount), gross);
+  // Inclusive GST is already part of the gross price: nothing extra to give back.
+  const taxes = taxIsAdditive(order) ? largestRemainder(toPaise(order.tax_amount), gross) : gross.map(() => 0);
 
   return lines.map((line, index) => ({
     orderItemId: String(line.id),
@@ -268,6 +287,7 @@ const committedUnits = (commitments, lineId, { beforeReturnId = null, all = fals
 };
 
 module.exports = {
+  taxIsAdditive,
   toPaise,
   rupees,
   largestRemainder,

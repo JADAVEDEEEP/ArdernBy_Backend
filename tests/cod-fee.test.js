@@ -7,8 +7,8 @@ const { calculateOrderTotals } = pricing;
 
 // ---- pure pricing -------------------------------------------------------------------
 
-const cod = (subtotal, discount = 0) => calculateOrderTotals(subtotal, discount, { cod: true });
-const prepaid = (subtotal, discount = 0) => calculateOrderTotals(subtotal, discount);
+const cod = (subtotal, discount = 0) => calculateOrderTotals(subtotal, discount, { cod: true, mode: "exclusive" });
+const prepaid = (subtotal, discount = 0) => calculateOrderTotals(subtotal, discount, { mode: "exclusive" });
 
 test("COD adds a flat 29 handling fee plus 5% GST on the fee; prepaid never does", () => {
   const c = cod(1000);
@@ -100,16 +100,16 @@ const place = async (price, quantity, paymentMethod) => {
 test("COD order: fee stored, total includes it", async () => {
   const order = await place(1000, 1, "cod");
   assert.equal(order.codFee, 29);
-  assert.equal(order.codFeeTax, 1.45);
-  assert.equal(order.totalAmount, 1129.45);
+  assert.equal(order.codFeeTax, 0); // inclusive mode: the fee is all-in
+  assert.equal(order.totalAmount, 1000 + 49 + 29);
   assert.equal(inserts.length, 1);
-  assert.ok(inserts[0].params.includes(29) && inserts[0].params.includes(1.45));
+  assert.ok(inserts[0].params.includes(29));
 });
 
-test("COD at exactly 3000 is accepted (total 3000 + 49 + 150 + 30.45)", async () => {
+test("COD at exactly 3000 is accepted (total 3000 + 49 + 29, GST inside)", async () => {
   const order = await place(3000, 1, "cod");
   assert.equal(order.codFee, 29);
-  assert.equal(order.totalAmount, 3229.45);
+  assert.equal(order.totalAmount, 3000 + 49 + 29);
 });
 
 test("COD at 3001 is refused by the server and nothing is inserted", async () => {
@@ -125,5 +125,5 @@ test("a prepaid order over 3000 is fine and carries no COD fee", async () => {
   const order = await place(3001, 1, "online");
   assert.equal(order.codFee, 0);
   assert.equal(order.codFeeTax, 0);
-  assert.equal(order.totalAmount, 3001 + 49 + 150);
+  assert.equal(order.totalAmount, 3001 + 49);
 });

@@ -527,7 +527,50 @@ const settleWebhookPayment = async ({ razorpayOrderId, paymentId, amountPaise })
   return { handled: true, outcome };
 };
 
+// Razorpay webhook (payment.failed). One failed attempt does NOT end the order: the customer can retry inside
+// the same Razorpay order, and a later payment.captured still settles it. So this only records a failure on a
+// still-pending order, and is harmless when it arrives late (after the order was paid or closed) or twice.
+const settleWebhookFailure = async ({ razorpayOrderId }) => {
+  if (!razorpayOrderId) return { handled: false, reason: "missing_ids" };
+
+  const pool = await poolPromise;
+  const [rows] = await pool.execute(
+    `
+      SELECT ${ORDER_FIELDS}
+      FROM orders
+      WHERE payment_order_id = ?
+      LIMIT 1
+    `,
+    [razorpayOrderId]
+  );
+  const order = rows[0];
+
+  if (!order) return { handled: false, reason: "unknown_order" };
+  if (!isOnline(order)) return { handled: false, reason: "not_online" };
+  // Out of order: the payment already succeeded (or was refunded) - a failure event must never downgrade it.
+  if (isPaid(order) || hasRefundRecord(order)) return { handled: true, outcome: "ignored_after_paid" };
+  if (order.status !== "Processing") return { handled: true, outcome: "order_closed" };
+
+  const [updated] = await pool.execute(
+    `
+      UPDATE orders
+      SET updated_at = UTC_TIMESTAMP(6), payment_status = 'Failed'
+      WHERE payment_order_id = ?
+        AND LOWER(payment_method) = 'online'
+        AND LOWER(payment_status) = 'pending'
+    `,
+    [razorpayOrderId]
+  );
+
+  if (updated && updated.affectedRows > 0) {
+    orderEmail.sendPaymentFailed(order.id);
+    return { handled: true, outcome: "failed" };
+  }
+  return { handled: true, outcome: "already_failed" };
+};
+
 module.exports = {
+  settleWebhookFailure,
   settleWebhookPayment,
   createPaymentOrder,
   verifyPayment,
