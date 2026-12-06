@@ -401,6 +401,7 @@ const changeAccount = async ({ actorId, targetId, apply }) => {
     await apply({ connection, target, isOnlySuper });
 
     await connection.commit();
+    require("../utils/auth-cache").clearAuthCache();
 
     const [updated] = await pool.execute(
       `SELECT ${USER_COLUMNS} FROM profiles WHERE id = ? LIMIT 1`,

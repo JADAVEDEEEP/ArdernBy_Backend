@@ -178,6 +178,7 @@ test("customer sessions can be revoked: tokens issued before the revocation stop
   assert.equal((await runMiddleware(old)).passed, true);
 
   state.revocations.set("u-cust", Math.floor(Date.now() / 1000));
+  require("../utils/auth-cache").clearAuthCache(); // the app does this inside revokeAll
   const after = await runMiddleware(old);
   assert.equal(after.passed, false);
   assert.equal(after.status, 401);

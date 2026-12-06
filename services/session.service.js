@@ -52,7 +52,10 @@ const isRevoked = async (userId, issuedAtSeconds) => {
   }
 };
 
+const { clearAuthCache } = require("../utils/auth-cache");
+
 const revokeAll = async (userId, executor = null) => {
+  clearAuthCache();
   const pool = executor || (await poolPromise);
   const now = Math.floor(Date.now() / 1000);
   try {
@@ -64,6 +67,7 @@ const revokeAll = async (userId, executor = null) => {
       `,
       [userId, now]
     );
+    clearAuthCache();
     return { revoked: true, at: now };
   } catch (error) {
     console.error("SESSION REVOCATION FAILED | user:", userId, "|", error.code || error.message);

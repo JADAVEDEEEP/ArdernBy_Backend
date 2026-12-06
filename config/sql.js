@@ -13,6 +13,9 @@ const pool = mysql.createPool({
   database: process.env.DB_NAME || "ardenby",
   waitForConnections: true,
   connectionLimit: 10,
+  // Keep pooled TLS connections alive so a click after a quiet moment doesn't pay a new handshake.
+  enableKeepAlive: true,
+  keepAliveInitialDelay: 10000,
   queueLimit: 0,
 });
 

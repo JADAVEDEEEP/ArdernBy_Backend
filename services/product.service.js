@@ -59,7 +59,25 @@ const changedFields = (before, after) => {
 // GET ALL PRODUCTS
 // ==========================================
 
-const getAllProducts = async ({
+// Public catalogue lists are identical for every visitor, so answer repeats from memory for a few
+// seconds instead of re-running ~4 queries against the remote database. Admin edits appear
+// within PRODUCT_LIST_TTL_MS (and immediately after clearProductListCache()).
+const PRODUCT_LIST_TTL_MS = 20_000;
+const productListCache = new Map();
+const clearProductListCache = () => productListCache.clear();
+
+const getAllProducts = async (args = {}) => {
+  const key = JSON.stringify([args.page, args.limit, args.search || null, args.category || null]);
+  const hit = productListCache.get(key);
+  if (hit && Date.now() - hit.at < PRODUCT_LIST_TTL_MS) return hit.value;
+
+  const value = await loadAllProducts(args);
+  if (productListCache.size >= 100) productListCache.clear();
+  productListCache.set(key, { at: Date.now(), value });
+  return value;
+};
+
+const loadAllProducts = async ({
   page = 1,
   limit = 20,
   search,
@@ -72,7 +90,7 @@ const getAllProducts = async ({
   const searchValue = search || null;
   const categoryValue = category || null;
 
-  const [productRows] = await pool.execute(
+  const productsQuery = pool.execute(
     `
       SELECT
         id,
@@ -128,7 +146,7 @@ const getAllProducts = async ({
     ]
   );
 
-  const [countRows] = await pool.execute(
+  const countQuery = pool.execute(
     `
       SELECT COUNT(*) AS total
       FROM products
@@ -155,6 +173,8 @@ const getAllProducts = async ({
       categoryValue,
     ]
   );
+
+  const [[productRows], [countRows]] = await Promise.all([productsQuery, countQuery]);
 
   const products = productRows;
   const total = Number(countRows[0].total);
@@ -1091,8 +1111,10 @@ const deleteProduct = async (id, actor = null) => {
 
 module.exports = {
   getAllProducts,
+  clearProductListCache,
   getProductBySlug,
-  createProduct,
-  updateProduct,
-  deleteProduct,
+  // Admin changes show up in the public list immediately.
+  createProduct: async (...a) => { const r = await createProduct(...a); clearProductListCache(); return r; },
+  updateProduct: async (...a) => { const r = await updateProduct(...a); clearProductListCache(); return r; },
+  deleteProduct: async (...a) => { const r = await deleteProduct(...a); clearProductListCache(); return r; },
 };

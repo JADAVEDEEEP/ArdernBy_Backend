@@ -2,8 +2,10 @@ const jwt = require("jsonwebtoken");
 const { getJwtSecret } = require("../config/jwt");
 const { poolPromise } = require("../config/sql");
 const { isRevoked } = require("../services/session.service");
+const { AUTH_CACHE_MS, authCache } = require("../utils/auth-cache");
 const authSession = require("../services/auth-session.service");
 const { describeError } = require("../utils/safe-log");
+
 
 const unauthorized = (res, message, code) =>
   res.status(401).json({ success: false, message, ...(code ? { code } : {}) });
@@ -73,21 +75,37 @@ const authenticateToken = async (req, res, next) => {
   }
 
   try {
-    const pool = await poolPromise;
-    const [rows] = await pool.execute(
-      "SELECT id, email, role, is_active FROM profiles WHERE id = ? LIMIT 1",
-      [decoded.id]
-    );
-    const account = rows[0];
+    // The account row and revocation state are re-checked from the database, but a verified
+    // answer is reused for a few seconds: every click used to pay two database round trips here.
+    const cacheKey = `${decoded.id}:${decoded.iat}`;
+    const cachedAuth = authCache.get(cacheKey);
+    let account;
 
-    if (!account || !account.is_active) {
-      return unauthorized(res, "Invalid token.");
-    }
+    if (cachedAuth && Date.now() - cachedAuth.at < AUTH_CACHE_MS) {
+      account = cachedAuth.account;
+    } else {
+      const pool = await poolPromise;
+      const [[rows], revoked] = await Promise.all([
+        pool.execute(
+          "SELECT id, email, role, is_active FROM profiles WHERE id = ? LIMIT 1",
+          [decoded.id]
+        ),
+        isRevoked(decoded.id, decoded.iat),
+      ]);
+      account = rows[0];
 
-    // Sign-out-everywhere / password change or reset / deactivation: any token (customer
-    // or staff) issued before the revocation moment is refused.
-    if (await isRevoked(account.id, decoded.iat)) {
-      return unauthorized(res, "Invalid token.");
+      if (!account || !account.is_active) {
+        return unauthorized(res, "Invalid token.");
+      }
+
+      // Sign-out-everywhere / password change or reset / deactivation: any token (customer
+      // or staff) issued before the revocation moment is refused.
+      if (revoked) {
+        return unauthorized(res, "Invalid token.");
+      }
+
+      if (authCache.size >= 2000) authCache.clear();
+      authCache.set(cacheKey, { at: Date.now(), account });
     }
 
     req.user = {
