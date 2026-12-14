@@ -258,6 +258,8 @@ test("public API returns only live banners in display order", async () => {
 
 test("public API answers an empty list before the migration", async () => {
   migrated = false;
+  // The fake DB is switched behind the API's back; drop answers cached by earlier tests.
+  require("../middleware/response-cache").clearResponseCache();
   const res = await call("GET", "/api/banners");
   assert.equal(res.status, 200);
   assert.deepEqual(res.json.banners, []);

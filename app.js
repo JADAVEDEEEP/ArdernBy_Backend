@@ -18,6 +18,7 @@ const returnRouter = require("./routes/return.routes");
 const bannerRouter = require("./routes/banner.routes");
 const { describeError } = require("./utils/safe-log");
 const { requestContext } = require("./middleware/request-context");
+const { cachePublicGet, invalidateOnWrite } = require("./middleware/response-cache");
 const { captureException } = require("./utils/monitor");
 const {
   corsOptions,
@@ -90,6 +91,16 @@ const shortCache = (req, res, next) => {
   next();
 };
 app.get("/api/health", (req, res) => res.json({ ok: true }));
+
+// Public catalogue reads answered from memory (see middleware/response-cache.js);
+// any successful write clears it.
+app.use(invalidateOnWrite);
+app.use("/api/products", cachePublicGet);
+app.use("/api/categories", cachePublicGet);
+app.use("/api/banners", cachePublicGet);
+app.use("/api/membership/plans", cachePublicGet);
+app.use("/api/membership/preview-pricing", cachePublicGet);
+
 app.use("/api/products", shortCache);
 app.use("/api/categories", shortCache);
 app.use("/api/banners", shortCache);

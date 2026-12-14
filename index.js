@@ -19,7 +19,10 @@ app.listen(PORT, () => {
 
   // Unpaid online orders hold stock; give it back when payment is abandoned.
   const sweep = () =>
-    releaseExpiredUnpaidOrders().catch((error) =>
+    releaseExpiredUnpaidOrders()
+      // Stock may have been returned: drop cached catalogue answers.
+      .then(() => require("./middleware/response-cache").clearResponseCache())
+      .catch((error) =>
       console.error("Unpaid order sweep failed:", error.message)
     );
   setTimeout(sweep, 30 * 1000).unref();
