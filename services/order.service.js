@@ -7,6 +7,7 @@ const { capCouponDiscount } = require("../utils/membership-pricing");
 const deliveryDate = require("./delivery-date.service");
 const payStatus = require("../utils/payment-status");
 const couponRedemption = require("./coupon-redemption.service");
+const { PARTIAL_COD } = require("../config/partial-cod");
 const {
   calculateCouponDiscount,
   calculateOrderTotals,
@@ -31,28 +32,11 @@ const generateOrderNumber = () => {
 
 const PAYMENT_METHODS = ["cod", "online"];
 
-const createOrder = async ({
-  userId,
-  paymentMethod,
-  shippingAddress,
-  // What the customer was SHOWN (rupees). Display only: it is never used to price anything, only
-  // compared with the server's own total so a price change mid-checkout is announced, not silent.
-  expectedTotal = null,
-}) => {
-  const method = String(paymentMethod || "").toLowerCase();
-
-  if (!PAYMENT_METHODS.includes(method)) {
-    throw new Error("Unsupported payment method.");
-  }
-
-  const isOnline = method === "online";
-
-  const pool = await poolPromise;
-  const connection = await pool.getConnection();
-
-  try {
-    await connection.beginTransaction();
-
+// Prices the customer's SERVER cart (steps 1-6): items, stock check, member prices, coupon,
+// shipping, GST and the total. Nothing the browser sent is used. Must run inside a transaction
+// on `connection` (the cart row is locked FOR UPDATE). Shared by createOrder and the partial-COD
+// flow (services/partial-cod.service.js), so both always price an order the same way.
+const quoteCart = async (connection, userId, { isOnline }) => {
     // --------------------------------------
     // 1. GET CART (locked, so a double-click
     //    or a second tab cannot create two
@@ -252,29 +236,47 @@ const createOrder = async ({
       }
     );
 
-    // COD limit, enforced here as well as in the browser: the cart is recomputed
-    // from the database, so a hand-made API call cannot get around it.
-    if (!isOnline && !isCodAllowed(taxableAmount)) {
-      const limitError = new Error(COD_LIMIT_MESSAGE);
-      limitError.statusCode = 400;
-      limitError.code = "COD_LIMIT_EXCEEDED";
-      throw limitError;
-    }
+    return {
+      cart,
+      cartItems,
+      subtotal,
+      discountAmount,
+      taxableAmount,
+      shippingAmount,
+      taxAmount,
+      codFee,
+      codFeeTax,
+      totalAmount,
+    };
+};
 
-    // The browser showed a different total than the one the server just worked out (a price, member
-    // discount or coupon changed while the customer was checking out): nothing is created, the customer
-    // is told, and sees the new summary before confirming.
-    if (expectedTotal != null && Number.isFinite(Number(expectedTotal))) {
-      if (Math.round(Number(expectedTotal) * 100) !== Math.round(totalAmount * 100)) {
-        const changed = new Error(
-          "Prices in your bag changed while you were checking out. Please review the updated total and place your order again."
-        );
-        changed.statusCode = 409;
-        changed.code = "PRICE_CHANGED";
-        changed.currentTotal = totalAmount;
-        throw changed;
-      }
-    }
+// Writes an order priced by quoteCart (steps 9-12): the order row, coupon redemption, order items,
+// stock (when takeStock) and the cart (when clearCart). Runs inside the caller's transaction.
+const writeOrder = async (
+  connection,
+  {
+    userId,
+    method,
+    quote,
+    shippingAddress,
+    status,
+    paymentStatus,
+    takeStock,
+    clearCart,
+    closeUnpaidOnline = false,
+  }
+) => {
+    const {
+      cart,
+      cartItems,
+      subtotal,
+      discountAmount,
+      shippingAmount,
+      taxAmount,
+      codFee,
+      codFeeTax,
+      totalAmount,
+    } = quote;
 
     // --------------------------------------
     // 9. CREATE ORDER
@@ -282,7 +284,7 @@ const createOrder = async ({
 
     // A retry must not leave duplicate unpaid orders behind: older unpaid
     // online orders of this customer are closed (they hold no stock).
-    if (isOnline) {
+    if (closeUnpaidOnline) {
       await connection.execute(
         `
           UPDATE orders
@@ -356,10 +358,9 @@ const createOrder = async ({
         orderId,
         userId,
         orderNumber,
-        // Online orders stay "Processing" until the payment is verified.
-        isOnline ? "Processing" : "Confirmed",
+        status,
         method,
-        "Pending",
+        paymentStatus,
         subtotal,
         shippingAmount,
         discountAmount,
@@ -453,7 +454,7 @@ const createOrder = async ({
     //     (payment.service finalizePaidOrder).
     // --------------------------------------
 
-    for (const item of isOnline ? [] : cartItems) {
+    for (const item of takeStock ? cartItems : []) {
       const [inventoryResult] =
         await connection.execute(
           `
@@ -495,7 +496,7 @@ const createOrder = async ({
     //     failed or cancelled payment loses nothing)
     // --------------------------------------
 
-    if (!isOnline) {
+    if (clearCart) {
       await connection.execute(
         `
           DELETE FROM cart_items
@@ -515,6 +516,92 @@ const createOrder = async ({
         [cart.id]
       );
     }
+
+    return { orderId, orderNumber };
+};
+
+const createOrder = async ({
+  userId,
+  paymentMethod,
+  shippingAddress,
+  // What the customer was SHOWN (rupees). Display only: it is never used to price anything, only
+  // compared with the server's own total so a price change mid-checkout is announced, not silent.
+  expectedTotal = null,
+}) => {
+  const method = String(paymentMethod || "").toLowerCase();
+
+  if (!PAYMENT_METHODS.includes(method)) {
+    throw new Error("Unsupported payment method.");
+  }
+
+  // With partial COD on, cash on delivery always needs the advance first
+  // (POST /api/payments/partial-cod/start). A hand-made call cannot skip it.
+  if (method === "cod" && PARTIAL_COD.enabled) {
+    const advanceError = new Error("Cash on delivery needs a small advance payment. Please place the order from the checkout page.");
+    advanceError.statusCode = 400;
+    advanceError.code = "PARTIAL_COD_REQUIRED";
+    throw advanceError;
+  }
+
+  const isOnline = method === "online";
+
+  const pool = await poolPromise;
+  const connection = await pool.getConnection();
+
+  try {
+    await connection.beginTransaction();
+
+    const quote = await quoteCart(connection, userId, { isOnline });
+    const {
+      cart,
+      subtotal,
+      discountAmount,
+      taxableAmount,
+      shippingAmount,
+      taxAmount,
+      codFee,
+      codFeeTax,
+      totalAmount,
+    } = quote;
+
+    // COD limit, enforced here as well as in the browser: the cart is recomputed
+    // from the database, so a hand-made API call cannot get around it.
+    if (!isOnline && !isCodAllowed(taxableAmount)) {
+      const limitError = new Error(COD_LIMIT_MESSAGE);
+      limitError.statusCode = 400;
+      limitError.code = "COD_LIMIT_EXCEEDED";
+      throw limitError;
+    }
+
+    // The browser showed a different total than the one the server just worked out (a price, member
+    // discount or coupon changed while the customer was checking out): nothing is created, the customer
+    // is told, and sees the new summary before confirming.
+    if (expectedTotal != null && Number.isFinite(Number(expectedTotal))) {
+      if (Math.round(Number(expectedTotal) * 100) !== Math.round(totalAmount * 100)) {
+        const changed = new Error(
+          "Prices in your bag changed while you were checking out. Please review the updated total and place your order again."
+        );
+        changed.statusCode = 409;
+        changed.code = "PRICE_CHANGED";
+        changed.currentTotal = totalAmount;
+        throw changed;
+      }
+    }
+
+    const { orderId, orderNumber } = await writeOrder(connection, {
+      userId,
+      method,
+      quote,
+      shippingAddress,
+      // Online orders stay "Processing" until the payment is verified.
+      status: isOnline ? "Processing" : "Confirmed",
+      paymentStatus: "Pending",
+      // COD takes stock now; online orders take it once the payment is verified.
+      takeStock: !isOnline,
+      // An online cart is kept until payment succeeds, so a failed payment loses nothing.
+      clearCart: !isOnline,
+      closeUnpaidOnline: isOnline,
+    });
 
     // --------------------------------------
     // COMMIT
@@ -551,6 +638,55 @@ const createOrder = async ({
 };
 
 // ==========================================
+// PARTIAL COD: advance + balance
+// ==========================================
+
+const isPartialCod = (order) => sameStatus(order?.payment_method, "cod_partial");
+
+// Partial-COD orders carry the advance (paid online) and the balance (cash on delivery).
+// Read in a second query, and only when such orders are in the list, so every order
+// screen keeps working before the partial COD database update is applied.
+const attachAdvance = async (executor, rows, { withPaymentId = false } = {}) => {
+  const ids = rows.filter(isPartialCod).map((row) => row.id);
+  if (ids.length === 0) return rows;
+  try {
+    const [advances] = await executor.execute(
+      `SELECT id, advance_amount, balance_due, advance_payment_id FROM orders WHERE id IN (${ids.map(() => "?").join(", ")})`,
+      ids
+    );
+    const byId = new Map(advances.map((a) => [String(a.id), a]));
+    return rows.map((row) => {
+      const a = byId.get(String(row.id));
+      if (!a) return row;
+      return {
+        ...row,
+        advance_amount: Number(a.advance_amount || 0),
+        balance_due: Number(a.balance_due || 0),
+        ...(withPaymentId ? { advance_payment_id: a.advance_payment_id || null } : {}),
+      };
+    });
+  } catch (error) {
+    if (error && (error.code === "ER_BAD_FIELD_ERROR" || error.errno === 1054)) return rows;
+    throw error;
+  }
+};
+
+// The advance of a partial-COD order as the refund helpers expect an order: the
+// advance payment and its amount (the cash balance was never collected online).
+const advanceAsRefundOrder = async (executor, order) => {
+  const [rows] = await executor.execute(
+    "SELECT advance_amount, advance_payment_id FROM orders WHERE id = ? LIMIT 1",
+    [order.id]
+  );
+  const advance = rows[0] || {};
+  return {
+    ...order,
+    payment_id: advance.advance_payment_id || null,
+    total_amount: Number(advance.advance_amount || 0),
+  };
+};
+
+// ==========================================
 // GET MY ORDERS
 // ==========================================
 
@@ -582,7 +718,7 @@ const getMyOrders = async (userId) => {
     [userId]
   );
 
-  return rows.map(customerView);
+  return (await attachAdvance(pool, rows)).map(customerView);
 };
 
 // How many units of each order line were cancelled, and how many are in a (not
@@ -704,7 +840,7 @@ const getOrderById = async (userId, orderId) => {
     shiprocket_order_id: _shiprocketOrderId,
     shiprocket_shipment_id: _shiprocketShipmentId,
     ...visible
-  } = customerView(orderRows[0]);
+  } = customerView((await attachAdvance(pool, orderRows))[0]);
 
   return {
     ...visible,
@@ -1126,16 +1262,28 @@ const cancelOrderById = async (orderId, { userId = null, reason, actorId = null 
       );
     }
 
+    // Partial COD: only the advance was paid online, so only the advance is refunded.
+    const isAdvanceHeld = isPartialCod(order) && sameStatus(order.payment_status, "partial_paid");
+    const refundOrder = isAdvanceHeld ? await advanceAsRefundOrder(connection, order) : order;
+
+    if (isAdvanceHeld && !refundOrder.payment_id) {
+      throw orderError(
+        "Cannot refund the advance because its payment reference is missing. Please contact support.",
+        409,
+        "PAYMENT_REFERENCE_MISSING"
+      );
+    }
+
     // COD (and unpaid online) orders never touch Razorpay: nothing to refund.
     let refundId = null;
     let refundStatus = "none"; // none | processed | pending | queued
     let paymentStatus = order.payment_status;
 
-    if (isPaidOnline) {
+    if (isPaidOnline || isAdvanceHeld) {
       // The refund is started BEFORE any database change. initiateRefund is
       // idempotent, so if the writes below ever fail after the refund was
       // accepted, retrying adopts that refund instead of creating a second one.
-      const result = await initiateRefund(order);
+      const result = await initiateRefund(refundOrder);
 
       if (result.outcome === "deferred") {
         // The cancellation is still approved. Keep a durable internal record so
@@ -1214,7 +1362,7 @@ const cancelOrderById = async (orderId, { userId = null, reason, actorId = null 
         [orderId]
       );
 
-      if (isPaidOnline) {
+      if (isPaidOnline || isAdvanceHeld) {
         await connection.execute(
           `
             UPDATE orders
@@ -1226,8 +1374,16 @@ const cancelOrderById = async (orderId, { userId = null, reason, actorId = null 
           [paymentStatus, orderId]
         );
       }
+
+      // Nothing is left to collect in cash on a cancelled partial-COD order.
+      if (isPartialCod(order)) {
+        await connection.execute(
+          "UPDATE orders SET balance_due = 0, updated_at = UTC_TIMESTAMP(6) WHERE id = ?",
+          [orderId]
+        );
+      }
     } catch (error) {
-      if (isPaidOnline) {
+      if (isPaidOnline || isAdvanceHeld) {
         console.error(
           "REFUND ACCEPTED BUT ORDER UPDATE FAILED — retrying the cancel adopts the existing refund:",
           orderId,
@@ -1246,7 +1402,7 @@ const cancelOrderById = async (orderId, { userId = null, reason, actorId = null 
       paymentStatus,
       refundId,
       refundStatus,
-      refundAmount: refundStatus === "none" ? null : Number(order.total_amount),
+      refundAmount: refundStatus === "none" ? null : Number(refundOrder.total_amount),
       reason: reason || null,
     };
   } catch (error) {
@@ -1342,7 +1498,7 @@ const retryPendingRefund = async (orderId) => {
     if (
       !sameStatus(order.status, "Cancelled") ||
       !sameStatus(order.payment_status, REFUND_PENDING) ||
-      String(order.payment_method).toLowerCase() !== "online"
+      !["online", "cod_partial"].includes(String(order.payment_method).toLowerCase())
     ) {
       throw orderError(
         "This order has no pending refund.",
@@ -1368,7 +1524,9 @@ const retryPendingRefund = async (orderId) => {
       );
     }
 
-    const result = await initiateRefund(order);
+    // Partial COD: the refund is the advance only.
+    const refundOrder = isPartialCod(order) ? await advanceAsRefundOrder(connection, order) : order;
+    const result = await initiateRefund(refundOrder);
 
     if (result.outcome === "deferred") {
       console.warn(
@@ -1404,7 +1562,7 @@ const retryPendingRefund = async (orderId) => {
       paymentStatus,
       refundId: result.refundId,
       refundStatus: result.refundStatus,
-      refundAmount: Number(order.total_amount),
+      refundAmount: Number(refundOrder.total_amount),
     };
   } catch (error) {
     try {
@@ -1435,6 +1593,18 @@ const reconcilePendingRefunds = async ({ apply = true, orderId = null } = {}) =>
     `
   );
 
+  // Partial-COD orders: what was refunded is the advance (best effort; none before the update).
+  const advanceById = new Map();
+  if (rows.length > 0) {
+    try {
+      const [advances] = await pool.execute(
+        `SELECT id, advance_amount FROM orders WHERE LOWER(payment_method) = 'cod_partial' AND id IN (${rows.map(() => "?").join(", ")})`,
+        rows.map((row) => row.id)
+      );
+      for (const a of advances || []) advanceById.set(String(a.id), Number(a.advance_amount || 0));
+    } catch (_) {}
+  }
+
   const report = [];
 
   for (const order of rows) {
@@ -1447,7 +1617,9 @@ const reconcilePendingRefunds = async ({ apply = true, orderId = null } = {}) =>
     }
 
     const refunds = await razorpay.fetchPaymentRefunds(order.payment_id);
-    const requiredPaise = razorpay.toPaise(order.total_amount);
+    const requiredPaise = razorpay.toPaise(
+      advanceById.has(String(order.id)) ? advanceById.get(String(order.id)) : order.total_amount
+    );
     let outcome = "unchanged";
 
     if (refunds === null) {
@@ -1649,8 +1821,9 @@ const getAllOrders = async () => {
   }
 
   const states = await unitStatesFor(pool, orderIds);
+  const withAdvance = await attachAdvance(pool, orders, { withPaymentId: true });
 
-  return orders.map((order) => ({
+  return withAdvance.map((order) => ({
     ...order,
 
     items: withUnitStates(itemsByOrder[order.id] || [], states),
@@ -1775,8 +1948,10 @@ const updateOrderStatus = async (
           status = ?,
           payment_status = CASE
             WHEN ? = 'Delivered'
-              AND LOWER(payment_method) = 'cod'
-              AND LOWER(payment_status) = 'pending'
+              AND (
+                (LOWER(payment_method) = 'cod' AND LOWER(payment_status) = 'pending')
+                OR (LOWER(payment_method) = 'cod_partial' AND LOWER(payment_status) = 'partial_paid')
+              )
             THEN 'Paid'
             ELSE payment_status
           END,
@@ -1798,6 +1973,14 @@ const updateOrderStatus = async (
     // The return window starts from this moment.
     if (status === "Delivered" && !sameStatus(current.status, "Delivered")) {
       await deliveryDate.recordDelivered(pool, orderId, actorId);
+    }
+
+    // Partial COD: the courier collected the balance, so nothing is due any more.
+    if (status === "Delivered" && isPartialCod(current)) {
+      await pool.execute(
+        "UPDATE orders SET balance_due = 0, updated_at = UTC_TIMESTAMP(6) WHERE id = ? AND LOWER(payment_method) = 'cod_partial'",
+        [orderId]
+      );
     }
 
     // Customer e-mail for the two milestones they care about. Once per order and
@@ -1853,6 +2036,8 @@ const getOrderStateSnapshot = async (orderId) => {
 };
 
 module.exports = {
+  quoteCart,
+  writeOrder,
   initiateRefund,
   getOrderStateSnapshot,
   createOrder,

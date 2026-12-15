@@ -23,6 +23,8 @@ const isConfirmable = (order) => {
   if (!order || order.status !== "Confirmed") return false;
   const method = lc(order.payment_method);
   if (method === "cod") return true;
+  // Partial COD: the order only exists once its advance was verified.
+  if (method === "cod_partial") return lc(order.payment_status) === "partial_paid" || paymentStatus.isHeld(order.payment_status);
   if (method === "online") return paymentStatus.isHeld(order.payment_status);
   return false;
 };
@@ -60,6 +62,13 @@ const sendOrderConfirmation = async (orderId) => {
       [orderId]
     );
 
+    // Partial COD: what was paid now and what to pay the courier.
+    let advance = null;
+    if (lc(order.payment_method) === "cod_partial") {
+      const [rows] = await pool.execute("SELECT advance_amount, balance_due FROM orders WHERE id = ? LIMIT 1", [orderId]);
+      advance = rows[0] ? { paid: Number(rows[0].advance_amount || 0), due: Number(rows[0].balance_due || 0) } : null;
+    }
+
     return await notifications.notifyUser({
       userId: order.user_id,
       dedupeKey: `order-confirmation:${order.id}`,
@@ -87,6 +96,7 @@ const sendOrderConfirmation = async (orderId) => {
         taxIncluded: !require("./refund-calc.service").taxIsAdditive(order),
         codFee: Number(order.cod_fee || 0) + Number(order.cod_fee_tax || 0),
         total: Number(order.total_amount),
+        ...(advance ? { advancePaid: advance.paid, balanceDue: advance.due } : {}),
         couponCode: order.coupon_code,
         shipName: order.shipping_name,
         shipPhone: order.shipping_phone,

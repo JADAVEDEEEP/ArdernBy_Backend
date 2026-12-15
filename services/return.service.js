@@ -324,7 +324,7 @@ const createRequest = async ({ userId, orderId, reasonCode, description, items, 
 
       // Cash on delivery: nothing was paid online, so the refund goes to the customer's UPI ID.
       let refundUpi = null;
-      if (same(order.payment_method, "cod")) {
+      if (isCodMethod(order.payment_method)) {
         if (!isValidUpi(upiId)) {
           throw httpError(400, "Enter a valid UPI ID, like name@bank, so we can send your refund.", "UPI_REQUIRED");
         }
@@ -467,6 +467,10 @@ const customerRefund = (row) => {
 };
 
 const REFUND_STATUS_LABEL = { pending: "Pending", processing: "Processing", completed: "Refunded", failed: "Failed" };
+
+// Cash on delivery, including partial COD (advance online + balance in cash, fully paid once
+// delivered): a return is refunded to the customer's UPI ID, not through Razorpay.
+const isCodMethod = (method) => ["cod", "cod_partial"].includes(String(method || "").trim().toLowerCase());
 
 // What the customer is told about how they are paid back (never the full UPI id).
 const refundMethodLabel = (row, paymentMethod) => {
@@ -721,7 +725,7 @@ const shapeAdminReturn = (row, order, customer, lines, itemRows, history, commit
           paymentStatus: order.payment_status,
           total: Number(order.total_amount),
           paidOnline: same(order.payment_method, "online") && paid,
-          paidCod: same(order.payment_method, "cod") && paid,
+          paidCod: isCodMethod(order.payment_method) && paid,
         }
       : null,
     customer: customer ? { name: customer.full_name || null, email: customer.email } : null,
@@ -1196,7 +1200,7 @@ const processRefund = async ({ id, deduction, deductionReason, method, reference
       });
 
       const online = same(order.payment_method, "online") && paymentStatus.isHeld(order.payment_status) && Boolean(order.payment_id);
-      const cod = same(order.payment_method, "cod") && paymentStatus.isHeld(order.payment_status);
+      const cod = isCodMethod(order.payment_method) && paymentStatus.isHeld(order.payment_status);
 
       let refundMethod = null;
       let refundReference = null;

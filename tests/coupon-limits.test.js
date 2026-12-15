@@ -1,3 +1,5 @@
+// These tests cover plain cash on delivery (the path used when partial COD is switched off).
+require("../config/partial-cod").PARTIAL_COD.enabled = false;
 // Coupon redemption limits, claimed atomically inside the real createOrder transaction.
 //
 // The fake database models what matters for correctness: row locks. `SELECT ... FOR UPDATE`

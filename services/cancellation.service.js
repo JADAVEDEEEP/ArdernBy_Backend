@@ -108,6 +108,17 @@ const paidOnline = (order) =>
   paymentStatus.isHeld(order.payment_status) &&
   Boolean(order.payment_id);
 
+// Partial COD: an advance was paid online, the rest is cash on delivery. The advance is
+// refunded as one payment, so these orders are cancelled as a whole (orderService.cancelOrderById).
+const isPartialCod = (order) => lc(order.payment_method) === "cod_partial";
+const advanceHeld = (order) => isPartialCod(order) && lc(order.payment_status) === "partial_paid";
+
+const advanceAmountOf = async (executor, order) => {
+  if (!advanceHeld(order)) return 0;
+  const [rows] = await executor.execute("SELECT advance_amount FROM orders WHERE id = ? LIMIT 1", [order.id]);
+  return Number(rows[0]?.advance_amount || 0);
+};
+
 const stockWasTaken = (order) =>
   !(lc(order.payment_method) === "online" && !paymentStatus.isCollected(order.payment_status));
 
@@ -303,14 +314,17 @@ const getOptions = async ({ orderId, ownerUserId, isAdmin }) => {
 
   const anyLeft = rows.some((row) => row.available > 0);
   const eligible = verdict.ok && anyLeft;
+  const advance = await advanceAmountOf(pool, order);
 
   return {
     eligible,
     code: eligible ? "OK" : verdict.ok ? "NOTHING_LEFT" : verdict.code,
     message: eligible ? "" : verdict.ok ? "Every item on this order has already been cancelled." : verdict.message,
-    partialAvailable: ready,
+    // Partial-COD orders are cancelled whole (their advance is refunded as one payment).
+    partialAvailable: ready && !isPartialCod(order),
     reasons: isAdmin ? reasons.ADMIN_CANCEL_REASONS : reasons.CUSTOMER_CANCEL_REASONS,
-    paidOnline: paidOnline(order),
+    paidOnline: paidOnline(order) || advance > 0,
+    ...(isPartialCod(order) ? { wholeOrderOnly: true, advanceRefund: advance } : {}),
     items: rows.map((row) => ({
       orderItemId: row.line.id,
       name: row.line.product_name,
@@ -332,6 +346,11 @@ const preview = async ({ orderId, ownerUserId, isAdmin, items }) => {
   const verdict = eligibility(order, isAdmin);
   if (!verdict.ok) throw httpError(409, verdict.message, verdict.code);
 
+  if (isPartialCod(order)) {
+    const advance = await advanceAmountOf(pool, order);
+    return { wholeOrder: true, refundable: advance > 0, breakdown: null, amount: advance };
+  }
+
   const result = await plan(pool, order, isAdmin, items);
   return {
     wholeOrder: result.wholeRemaining,
@@ -347,6 +366,7 @@ const preview = async ({ orderId, ownerUserId, isAdmin, items }) => {
 const cancel = async ({ orderId, actor, isAdmin, ownerUserId, reasonCode, note, items }) => {
   const reason = validateReason({ reasonCode, note, isAdmin });
   const pool = await poolPromise;
+
 
   // Not migrated yet: the original whole-order cancel keeps working.
   if (!(await engineAvailable(pool))) {
@@ -367,6 +387,51 @@ const cancel = async ({ orderId, actor, isAdmin, ownerUserId, reasonCode, note, 
       after: { status: result.status, paymentStatus: result.paymentStatus, refundStatus: result.refundStatus, refundAmount: result.refundAmount, wholeOrder: true },
     });
     return { id: null, wholeOrder: true, status: "Cancelled", refundAmount: result.refundAmount || 0, refundStatus: null, legacy: true };
+  }
+
+  // Partial COD: whole order only; the advance goes back through Razorpay.
+  const head = await loadOrder(pool, orderId, isAdmin ? null : ownerUserId);
+  if (isPartialCod(head)) {
+    const verdict = eligibility(head, isAdmin);
+    if (!verdict.ok) throw httpError(409, verdict.message, verdict.code);
+    if (items !== undefined && items !== null) {
+      const picked = await plan(pool, head, isAdmin, items);
+      if (!picked.wholeRemaining) {
+        throw httpError(
+          409,
+          "Orders paid with an advance can only be cancelled as a whole. Cancel the whole order and your advance is refunded in full.",
+          "WHOLE_ORDER_ONLY"
+        );
+      }
+    }
+    const result = await orderService.cancelOrderById(orderId, {
+      userId: isAdmin ? null : ownerUserId,
+      reason: reason.note || reasons.label(isAdmin ? reasons.ADMIN_CANCEL_REASONS : reasons.CUSTOMER_CANCEL_REASONS, reason.reasonCode),
+      actorId: actor.id,
+    });
+    await audit.record({
+      actor,
+      action: "order.cancel",
+      resourceType: "order",
+      resourceId: orderId,
+      reason: `${reason.reasonCode}${reason.note ? ": " + reason.note : ""}`,
+      after: {
+        status: result.status,
+        paymentStatus: result.paymentStatus,
+        refundStatus: result.refundStatus,
+        advanceRefund: result.refundAmount,
+        wholeOrder: true,
+        paymentMethod: "cod_partial",
+      },
+    });
+    return {
+      id: null,
+      wholeOrder: true,
+      status: "Cancelled",
+      refundAmount: Number(result.refundAmount || 0),
+      refundStatus: result.refundStatus,
+      paymentStatus: result.paymentStatus,
+    };
   }
 
   const cancellationId = randomUUID();

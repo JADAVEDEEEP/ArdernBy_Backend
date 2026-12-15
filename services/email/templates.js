@@ -107,6 +107,7 @@ const TEMPLATES = {
   // ---------------- orders ----------------
   order_confirmation: (d) => {
     const online = d.paymentMethod === "online";
+    const partial = d.paymentMethod === "cod_partial" && d.advancePaid != null;
     const address = [d.shipName, d.shipPhone, d.shipAddress, [d.shipCity, d.shipState].filter(Boolean).join(", "), d.shipPincode]
       .filter(Boolean)
       .join(", ");
@@ -118,12 +119,21 @@ const TEMPLATES = {
         blocks.details([
           ["Order", d.orderNumber],
           ["Placed", formatDate(d.placedAt, true)],
-          ["Payment", online ? "Paid online" : "Cash on delivery"],
+          [
+            "Payment",
+            online
+              ? "Paid online"
+              : partial
+                ? `Advance paid ${money(d.advancePaid)} · Pay ${money(d.balanceDue)} on delivery`
+                : "Cash on delivery",
+          ],
           ...(d.estimatedDelivery ? [["Estimated delivery", d.estimatedDelivery]] : []),
         ]),
         blocks.summary(d),
         blocks.details([["Delivering to", address]]),
-        blocks.note(online ? "" : `Please keep ${money(d.total)} ready when your order arrives.`),
+        blocks.note(
+          online ? "" : `Please keep ${money(partial ? d.balanceDue : d.total)} ready when your order arrives.`
+        ),
       ],
       cta: viewOrder(d),
       outro: "We'll email you again as soon as it ships.",

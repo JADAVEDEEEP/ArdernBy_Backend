@@ -136,7 +136,7 @@ const getInvoiceForCustomer = async (userId, orderId) => {
   if (!order) throw invoiceError("Order not found.", 404, "NOT_FOUND");
 
   const collected = ["paid", "partially refunded", "refunded", "refund pending"].includes(String(order.payment_status).toLowerCase());
-  const delivered = String(order.payment_method).toLowerCase() === "cod" && !["cancelled"].includes(String(order.status).toLowerCase());
+  const delivered = ["cod", "cod_partial"].includes(String(order.payment_method).toLowerCase()) && !["cancelled"].includes(String(order.status).toLowerCase());
   if (!collected && !delivered) throw invoiceError("An invoice is issued once the order is confirmed.", 409, "NOT_INVOICEABLE");
   if (String(order.status).toLowerCase() === "cancelled" && !collected) throw invoiceError("This order was cancelled.", 409, "CANCELLED");
 

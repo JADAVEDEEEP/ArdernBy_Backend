@@ -27,7 +27,7 @@ const MAX_ROWS = 50000;
 
 const STATUSES = ["Pending", "Confirmed", "Processing", "Packed", "Shipped", "Delivered", "Cancelled", "Returned", "Cancellation Requested"];
 const PAYMENT_STATUSES = ["Pending", "Paid", "Failed", "Partially Refunded", "Refund Pending", "Refunded"];
-const PAYMENT_METHODS = ["cod", "online"];
+const PAYMENT_METHODS = ["cod", "cod_partial", "online"];
 
 const httpError = (statusCode, message) => {
   const error = new Error(message);

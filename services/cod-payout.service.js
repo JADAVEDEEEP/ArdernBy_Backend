@@ -175,7 +175,7 @@ const initiate = async ({ id }) => {
   if (!(Number(row.refund_amount) > 0)) throw fail(409, "There is no amount to pay.", "INVALID_TRANSITION");
 
   const order = firstRow(await pool.execute("SELECT payment_method FROM orders WHERE id = ? LIMIT 1", [row.order_id]));
-  if (!order || String(order.payment_method).toLowerCase() !== "cod") {
+  if (!order || !["cod", "cod_partial"].includes(String(order.payment_method).toLowerCase())) {
     // Online orders are refunded through the Razorpay Payment Refund API, never here.
     throw fail(409, "Payouts are only for cash-on-delivery orders.", "NOT_COD");
   }

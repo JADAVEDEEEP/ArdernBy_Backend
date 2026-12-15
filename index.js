@@ -75,6 +75,18 @@ app.listen(PORT, () => {
   setTimeout(codPayoutSync, 90 * 1000).unref();
   setInterval(codPayoutSync, 5 * 60 * 1000).unref();
 
+  // Partial COD advances that were paid but never confirmed (tab closed, no webhook): the order is
+  // created now, or the advance refunded. Quiet until the partial COD database update is applied.
+  const partialCodSync = () =>
+    require("./services/partial-cod.service")
+      .reconcile()
+      .then((report) => {
+        if (report.length > 0) console.log("Partial COD sync:", JSON.stringify(report));
+      })
+      .catch((error) => console.error("Partial COD sync failed:", error.message));
+  setTimeout(partialCodSync, 2 * 60 * 1000).unref();
+  setInterval(partialCodSync, 5 * 60 * 1000).unref();
+
   // Expired / revoked refresh-token rows are removed daily (quiet until auth_sessions exists).
   const purgeSessions = () =>
     require("./services/auth-session.service")

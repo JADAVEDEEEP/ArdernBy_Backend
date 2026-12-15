@@ -1,3 +1,5 @@
+// These tests cover plain cash on delivery (the path used when partial COD is switched off).
+require("../config/partial-cod").PARTIAL_COD.enabled = false;
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("path");

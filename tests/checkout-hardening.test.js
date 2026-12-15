@@ -1,3 +1,5 @@
+// These tests cover plain cash on delivery (the path used when partial COD is switched off).
+require("../config/partial-cod").PARTIAL_COD.enabled = false;
 // Checkout hardening: price/stock changes are announced (never silent), a repeated "place order" is safe,
 // addresses are validated on the server, and nobody can order to someone else's saved address.
 const test = require("node:test");

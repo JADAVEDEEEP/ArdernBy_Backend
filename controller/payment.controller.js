@@ -6,6 +6,11 @@ const cancellationService = require("../services/cancellation.service");
 const { publicMessage } = require("../utils/public-error");
 const { describeError } = require("../utils/safe-log");
 const { captureException } = require("../utils/monitor");
+const partialCod = require("../services/partial-cod.service");
+const { publicConfig } = require("../config/partial-cod");
+const addressService = require("../services/address.service");
+const idempotency = require("../services/idempotency.service");
+const { validateAddress, firstError } = require("../utils/address-validation");
 
 const isText = (value) => typeof value === "string" && value.length > 0 && value.length <= 200;
 
@@ -107,6 +112,108 @@ const syncRazorpayPayment = async (req, res) => {
   }
 };
 
+// ==========================================
+// PARTIAL COD (advance online, balance in cash)
+// ==========================================
+
+// Deliberate, customer-safe answers (price changed, out of stock, advance refunded...)
+// keep their status, machine code and details so the checkout can act on them.
+const failPartial = (res, error, fallback) => {
+  if (error && typeof error.code === "string" && /^[A-Z_]+$/.test(error.code) && error.statusCode >= 400 && error.statusCode < 600) {
+    if (error.statusCode >= 500) console.error("Partial COD:", describeError(error));
+    return res.status(error.statusCode).json({
+      success: false,
+      code: error.code,
+      message: publicMessage(error, fallback),
+      ...(error.currentTotal != null ? { currentTotal: error.currentTotal } : {}),
+      ...(Array.isArray(error.items) ? { items: error.items } : {}),
+    });
+  }
+  return fail(res, 400, error, fallback);
+};
+
+// GET /api/payments/partial-cod/config - the advance rules the checkout card shows.
+const partialCodConfig = (_req, res) => res.status(200).json({ success: true, config: publicConfig() });
+
+// POST /api/payments/partial-cod/start  { addressId | shippingAddress, expectedTotal }
+// Opens a Razorpay order for the ADVANCE ONLY. The server prices the cart itself;
+// expectedTotal is only compared, never used.
+const startPartialCod = async (req, res) => {
+  try {
+    const { addressId, shippingAddress, expectedTotal } = req.body || {};
+
+    let rawAddress = shippingAddress;
+    if (addressId != null) {
+      if (typeof addressId !== "string" || addressId.length > 100) {
+        return res.status(400).json({ success: false, message: "Shipping address is invalid." });
+      }
+      try {
+        rawAddress = await addressService.getAddressById(req.user.id, addressId);
+      } catch (_error) {
+        return res.status(404).json({ success: false, message: "That address was not found. Please choose another." });
+      }
+    }
+    if (!rawAddress || typeof rawAddress !== "object" || Array.isArray(rawAddress)) {
+      return res.status(400).json({ success: false, message: "Shipping address is required." });
+    }
+    const { value: cleanAddress, errors } = validateAddress(rawAddress);
+    if (firstError(errors)) {
+      return res.status(400).json({ success: false, code: "ADDRESS_INVALID", message: firstError(errors), fields: errors });
+    }
+
+    if (expectedTotal != null && !Number.isFinite(Number(expectedTotal))) {
+      return res.status(400).json({ success: false, message: "expectedTotal must be a number." });
+    }
+
+    const key = req.headers?.["idempotency-key"] || null;
+    if (key != null && !idempotency.isValidKey(key)) {
+      return res.status(400).json({ success: false, message: "Invalid idempotency key." });
+    }
+    const run = () => partialCod.start({ userId: req.user.id, shippingAddress: cleanAddress, expectedTotal: expectedTotal ?? null });
+    // A double click or resend of the same attempt reuses the same Razorpay order.
+    const { result } = key ? await idempotency.once(req.user.id, `advance:${key}`, run) : { result: await run() };
+
+    return res.status(201).json({ success: true, payment: result });
+  } catch (error) {
+    return failPartial(res, error, "Unable to start the advance payment.");
+  }
+};
+
+// POST /api/payments/partial-cod/verify  { razorpay_order_id, razorpay_payment_id, razorpay_signature }
+// The order is created here, and only after the signature checks out.
+const verifyPartialCod = async (req, res) => {
+  try {
+    const {
+      razorpay_order_id: razorpayOrderId,
+      razorpay_payment_id: razorpayPaymentId,
+      razorpay_signature: signature,
+    } = req.body || {};
+
+    if (![razorpayOrderId, razorpayPaymentId, signature].every(isText)) {
+      return res.status(400).json({ success: false, message: "Incomplete payment details." });
+    }
+
+    const { order, replayed } = await partialCod.confirm({ userId: req.user.id, razorpayOrderId, razorpayPaymentId, signature });
+    return res.status(replayed ? 200 : 201).json({ success: true, replayed, order });
+  } catch (error) {
+    return failPartial(res, error, "Payment verification failed.");
+  }
+};
+
+// POST /api/payments/partial-cod/failed  { razorpay_order_id }
+const failPartialCod = async (req, res) => {
+  try {
+    const { razorpay_order_id: razorpayOrderId } = req.body || {};
+    if (!isText(razorpayOrderId)) {
+      return res.status(400).json({ success: false, message: "razorpay_order_id is required." });
+    }
+    const result = await partialCod.markFailed({ userId: req.user.id, razorpayOrderId });
+    return res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    return fail(res, 400, error, "Unable to record payment result.");
+  }
+};
+
 // POST /api/payments/razorpay/webhook (public: authenticated by signature only).
 const razorpayWebhook = async (req, res) => {
   if (!razorpay.isWebhookConfigured()) {
@@ -175,7 +282,12 @@ const razorpayWebhook = async (req, res) => {
     };
     let result = await paymentService.settleWebhookPayment(args);
 
-    // Not a shop order: it may be a membership purchase (same Razorpay account and webhook).
+    // Not a shop order: it may be a partial-COD advance (the order is created from it now).
+    if (result.reason === "unknown_order") {
+      result = await partialCod.settleWebhookPayment(args);
+    }
+
+    // Still unknown: it may be a membership purchase (same Razorpay account and webhook).
     if (result.reason === "unknown_order") {
       result = await require("../services/membership.service").settleWebhookPayment(args);
     }
@@ -242,6 +354,10 @@ const razorpayxWebhook = async (req, res) => {
 };
 
 module.exports = {
+  partialCodConfig,
+  startPartialCod,
+  verifyPartialCod,
+  failPartialCod,
   razorpayxWebhook,
   razorpayWebhook,
   createRazorpayOrder,

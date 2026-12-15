@@ -61,10 +61,10 @@ const buildMetrics = () => ({
   returned: sum("LOWER(o.status) = 'returned'"),
   returned_orders: cnt("LOWER(o.status) = 'returned'"),
   cod_return_unrefunded: sum(
-    "LOWER(o.status) = 'returned' AND LOWER(o.payment_method) = 'cod' AND LOWER(o.payment_status) = 'paid'"
+    "LOWER(o.status) = 'returned' AND LOWER(o.payment_method) IN ('cod', 'cod_partial') AND LOWER(o.payment_status) = 'paid'"
   ),
   online_collected: sum(`LOWER(o.payment_method) = 'online' AND ${COLLECTED}`),
-  cod_collected: sum(`LOWER(o.payment_method) = 'cod' AND ${COLLECTED}`),
+  cod_collected: sum(`LOWER(o.payment_method) IN ('cod', 'cod_partial') AND ${COLLECTED}`),
 });
 
 const selectMetrics = () =>
