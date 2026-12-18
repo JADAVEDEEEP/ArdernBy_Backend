@@ -127,7 +127,8 @@ const calculateOrderTotals = (subtotal, couponDiscount = 0, options = {}) => {
   // Exclusive: GST on the fee is added on top. Inclusive: the fee is all-in, so nothing is added.
   const codFeeTaxPaise = mode === "exclusive" ? Math.round((codFeePaise * COD_FEE_GST_PCT) / 100) : 0;
   const addedTaxPaise = mode === "exclusive" ? taxPaise : 0;
-  const totalPaise = netPaise + addedTaxPaise + shippingPaise + codFeePaise + codFeeTaxPaise;
+  // Never below zero, whatever the discounts.
+  const totalPaise = Math.max(0, netPaise + addedTaxPaise + shippingPaise + codFeePaise + codFeeTaxPaise);
 
   return {
     gstMode: mode,

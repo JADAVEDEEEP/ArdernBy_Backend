@@ -11,6 +11,8 @@ function createFakeDb() {
     products: [],
     variants: [],
     coupons: [],
+    // Active membership terms: { user_id } (KOVENIK MEMBER, 15%). Empty = nobody is a member.
+    members: [],
   };
 
   const itemView = (item) => {
@@ -91,6 +93,21 @@ function createFakeDb() {
     }],
     [/from coupons where code = \? limit 1/, (p) =>
       db.coupons.filter((c) => c.code === p[0])],
+    // membership.service getCurrentTerm (the active term, if any).
+    [/from subscriptions s inner join subscription_plans p .*where s\.user_id = \? and s\.status = 'active' and p\.tier_rank > 0 and s\.start_date <= \?/, (p) =>
+      db.members
+        .filter((m) => m.user_id === p[0])
+        .slice(0, 1)
+        .map((m) => ({
+          id: `sub-${m.user_id}`,
+          plan_id: "plan-member",
+          status: "active",
+          plan_name: "KOVENIK MEMBER",
+          plan_slug: "kovenik-member",
+          tier_rank: 1,
+          discount_percent: 15,
+          free_delivery: 0,
+        }))],
   ];
 
   const pool = {

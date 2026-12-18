@@ -26,7 +26,33 @@ test.beforeEach(() => {
   db.products.length = 0;
   db.variants.length = 0;
   db.coupons.length = 0;
+  db.members.length = 0;
   seedCatalog(db);
+});
+
+test("an active member cannot apply a coupon (cart coupon and validate), but can still remove one", async () => {
+  db.members.push({ user_id: A.id });
+  await add(A, "v1", 2);
+
+  const apply = await callController(cartController.updateCartCoupon, { user: A, body: { coupon_code: "SAVE10" } });
+  assert.equal(apply.status, 400);
+  assert.equal(apply.body.message, "Coupons can't be combined with membership discount.");
+  assert.equal(db.carts[0].coupon_code, null, "nothing saved on the cart");
+
+  const validate = await callController(couponController.validateCoupon, {
+    user: { id: A.id, role: "customer" },
+    body: { code: "SAVE10", subtotal: 5000 },
+  });
+  assert.equal(validate.status, 400);
+  assert.equal(validate.body.message, "Coupons can't be combined with membership discount.");
+
+  const remove = await callController(cartController.updateCartCoupon, { user: A, body: { coupon_code: null } });
+  assert.equal(remove.status, 200);
+
+  // A non-member is unaffected.
+  await add(B, "v1", 2);
+  const other = await callController(cartController.updateCartCoupon, { user: B, body: { coupon_code: "SAVE10" } });
+  assert.equal(other.status, 200);
 });
 
 const add = (user, variant, quantity = 1) =>

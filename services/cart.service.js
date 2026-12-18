@@ -1,6 +1,7 @@
 const { randomUUID } = require("crypto");
 const { poolPromise } = require("../config/sql");
 const couponService = require("./coupon.service");
+const membershipService = require("./membership.service");
 const { calculateOrderTotals } = require("../utils/pricing");
 
 const INSUFFICIENT_STOCK_MESSAGE = "Insufficient variant inventory.";
@@ -600,6 +601,9 @@ const updateCartCoupon = async (userId, couponCode) => {
   if (itemRows.length === 0) {
     throw new Error("Cart is empty.");
   }
+
+  // Active members cannot use a coupon (server rule; the storefront only mirrors it).
+  await membershipService.assertCouponAllowed(pool, userId, couponCode);
 
   // Calculate subtotal
   const subtotal = itemRows.reduce(

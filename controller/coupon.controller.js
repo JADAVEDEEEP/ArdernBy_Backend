@@ -1,4 +1,6 @@
 const couponService = require("../services/coupon.service");
+const membershipService = require("../services/membership.service");
+const { poolPromise } = require("../config/sql");
 const { publicMessage } = require("../utils/public-error");
 const audit = require("../services/audit.service");
 const { describeError } = require("../utils/safe-log");
@@ -163,6 +165,11 @@ const deleteCoupon = async (req, res) => {
 const validateCoupon = async (req, res) => {
   try {
     const { code, subtotal } = req.body;
+
+    // Active members cannot use a coupon.
+    if (req.user?.role === "customer") {
+      await membershipService.assertCouponAllowed(await poolPromise, req.user.id, code);
+    }
 
     const result = await couponService.validateCoupon(
       code,

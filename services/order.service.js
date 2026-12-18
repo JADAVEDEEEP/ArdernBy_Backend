@@ -3,7 +3,6 @@ const razorpay = require("./razorpay.service");
 const { poolPromise } = require("../config/sql");
 const inventoryHistory = require("./inventory-history.service");
 const membershipService = require("./membership.service");
-const { capCouponDiscount } = require("../utils/membership-pricing");
 const deliveryDate = require("./delivery-date.service");
 const payStatus = require("../utils/payment-status");
 const couponRedemption = require("./coupon-redemption.service");
@@ -12,6 +11,7 @@ const {
   calculateCouponDiscount,
   calculateOrderTotals,
   isCodAllowed,
+  roundMoney,
   COD_LIMIT_MESSAGE,
 } = require("../utils/pricing");
 
@@ -146,18 +146,35 @@ const quoteCart = async (connection, userId, { isOnline }) => {
         mrp: item.product_mrp,
       }))
     );
+    // What the membership took off the regular selling price (0 for non-members).
+    const memberDiscount = memberPricing.member
+      ? roundMoney(
+          cartItems.reduce(
+            (total, item, index) =>
+              total +
+              Math.max(0, Number(item.price_snapshot) - Number(memberPricing.unitPrices[index])) *
+                Number(item.quantity),
+            0
+          )
+        )
+      : 0;
     cartItems.forEach((item, index) => {
       item.price_snapshot = memberPricing.unitPrices[index];
     });
+
+    // Coupons and the membership discount never combine. The cart may still hold a coupon
+    // (applied before joining, or by a hand-made call): refuse the order instead of mixing them.
+    if (memberPricing.member && cart.coupon_code) {
+      const memberCoupon = new Error(membershipService.MEMBER_COUPON_MESSAGE + " Please remove the coupon to continue.");
+      memberCoupon.statusCode = 400;
+      memberCoupon.code = "MEMBER_COUPON_NOT_ALLOWED";
+      throw memberCoupon;
+    }
 
     const subtotal = cartItems.reduce(
       (total, item) =>
         total +
         Number(item.price_snapshot) * item.quantity,
-      0
-    );
-    const listSubtotal = cartItems.reduce(
-      (total, item) => total + Number(item.product_mrp) * item.quantity,
       0
     );
 
@@ -221,14 +238,8 @@ const quoteCart = async (connection, userId, { isOnline }) => {
       totalAmount,
     } = calculateOrderTotals(
       subtotal,
-      memberPricing.member
-        ? capCouponDiscount({
-            couponDiscount: discountAmount,
-            listSubtotal,
-            payableSubtotal: subtotal,
-            maxTotalDiscountPercent: memberPricing.maxTotalDiscountPercent,
-          })
-        : discountAmount,
+      // Members never reach here with a coupon (refused above), so this is 0 for them.
+      discountAmount,
       {
         freeShipping: memberPricing.member?.freeDelivery === true,
         cod: !isOnline,
@@ -241,6 +252,8 @@ const quoteCart = async (connection, userId, { isOnline }) => {
       cartItems,
       subtotal,
       discountAmount,
+      memberDiscount,
+      couponDiscount: memberPricing.member ? 0 : discountAmount,
       taxableAmount,
       shippingAmount,
       taxAmount,
@@ -377,6 +390,18 @@ const writeOrder = async (
         codFeeTax,
       ]
     );
+
+    // Member and coupon discounts kept apart (for members coupon_discount is always 0).
+    // Until scripts/sql/order_discount_split.sql is applied the columns are missing: the order
+    // is still placed, only this split is skipped.
+    try {
+      await connection.execute(
+        `UPDATE orders SET member_discount = ?, coupon_discount = ? WHERE id = ?`,
+        [Number(quote.memberDiscount) || 0, Number(quote.couponDiscount) || 0, orderId]
+      );
+    } catch (error) {
+      if (error?.errno !== 1054) throw error; // 1054: unknown column (migration not applied yet)
+    }
 
     // --------------------------------------
     // 9b. REDEEM THE COUPON (atomic)
