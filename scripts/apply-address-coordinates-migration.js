@@ -12,6 +12,7 @@ require("dotenv").config();
 const fs = require("fs");
 const path = require("path");
 const mysql = require("mysql2/promise");
+const { buildSslOption } = require("../config/db-ssl");
 
 // 1060 duplicate column; 1091 cannot drop (column already gone).
 const ALREADY = new Set([1060, 1091]);
@@ -27,7 +28,7 @@ const ALREADY = new Set([1060, 1091]);
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
     database: process.env.DB_NAME,
-    ssl: /aivencloud\.com$/.test(process.env.DB_HOST || "") ? { rejectUnauthorized: false } : undefined,
+    ssl: buildSslOption(),
   });
 
   try {

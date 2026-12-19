@@ -128,8 +128,10 @@ const execute = async (sql, params = []) => {
   const text = norm(sql);
   queries.push({ text, params });
 
-  if (text.includes("from products") && text.includes("limit ? offset ?")) {
-    lastProductParams = params;
+  // LIMIT/OFFSET are inlined integers (TiDB rejects `?` in LIMIT for prepared statements).
+  const paging = text.includes("from products") && text.match(/limit (\d+) offset (\d+)/);
+  if (paging) {
+    lastProductParams = [Number(paging[1]), Number(paging[2])];
   }
   if (text.includes("count(")) return [[{ total: 0 }]];
 
@@ -666,7 +668,7 @@ test("malformed JSON gets a clean 400 and unknown API paths a JSON 404", async (
 test("product listing page size is capped", async () => {
   await call("GET", "/api/products?limit=1000000&page=-4");
   assert.ok(lastProductParams, "product query should have run");
-  const [limit, offset] = lastProductParams.slice(-2);
+  const [limit, offset] = lastProductParams;
   assert.ok(limit <= 100, `limit was ${limit}`);
   assert.ok(offset >= 0, `offset was ${offset}`);
 });

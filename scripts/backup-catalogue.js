@@ -5,6 +5,7 @@ require("dotenv").config();
 const fs = require("fs");
 const path = require("path");
 const mysql = require("mysql2/promise");
+const { buildSslOption } = require("../config/db-ssl");
 
 const TABLES = ["categories", "products", "product_images", "product_variants"];
 
@@ -15,7 +16,7 @@ async function connect() {
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
     database: process.env.DB_NAME,
-    ssl: /aivencloud\.com$/.test(process.env.DB_HOST || "") ? { rejectUnauthorized: false } : undefined,
+    ssl: buildSslOption(),
     dateStrings: true,
   });
 }
