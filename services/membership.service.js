@@ -1,7 +1,6 @@
 const crypto = require("crypto");
 const { poolPromise } = require("../config/sql");
 const razorpay = require("./razorpay.service");
-const couponService = require("./coupon.service");
 const audit = require("./audit.service");
 const {
   MEMBER_PLAN_SLUG,
@@ -12,7 +11,6 @@ const {
 const {
   DEFAULT_MAX_TOTAL_DISCOUNT_PERCENT,
   memberUnitPrice,
-  capCouponDiscount,
 } = require("../utils/membership-pricing");
 const { calculateOrderTotals } = require("../utils/pricing");
 
@@ -598,6 +596,23 @@ const getMemberContext = async (executor, userId) => {
   }
 };
 
+// Coupons and the membership discount never combine. Checked on the server wherever a
+// coupon is applied and again when the order is placed; the storefront only mirrors it.
+const MEMBER_COUPON_MESSAGE = "Coupons can't be combined with membership discount.";
+
+const memberCouponError = () => {
+  const error = new Error(MEMBER_COUPON_MESSAGE);
+  error.statusCode = 400;
+  error.code = "MEMBER_COUPON_NOT_ALLOWED";
+  return error;
+};
+
+// Throws when an active member tries to use a coupon. No code (removing a coupon) is always allowed.
+const assertCouponAllowed = async (executor, userId, couponCode) => {
+  if (!couponCode || !String(couponCode).trim()) return;
+  if (await getMemberContext(executor, userId)) throw memberCouponError();
+};
+
 const loadRules = async (executor, planId, productIds) => {
   const ids = [...new Set(productIds)].filter(Boolean);
   if (ids.length === 0) return new Map();
@@ -653,24 +668,9 @@ const priceCart = async (userId, items, couponCode) => {
       mrp: Number(item.mrp_snapshot),
     }));
     const subtotal = lines.reduce((t, l) => t + l.memberPrice * l.quantity, 0);
-    const listSubtotal = lines.reduce((t, l) => t + l.mrp * l.quantity, 0);
 
-    let couponDiscount = 0;
-    if (couponCode) {
-      try {
-        const result = await couponService.validateCoupon(couponCode, subtotal, { userId });
-        couponDiscount = capCouponDiscount({
-          couponDiscount: result.discount,
-          listSubtotal,
-          payableSubtotal: subtotal,
-          maxTotalDiscountPercent: priced.maxTotalDiscountPercent,
-        });
-      } catch (_) {
-        couponDiscount = 0;
-      }
-    }
-
-    const totals = calculateOrderTotals(subtotal, couponDiscount, {
+    // Members never get a coupon discount (coupons and membership do not combine).
+    const totals = calculateOrderTotals(subtotal, 0, {
       freeShipping: priced.member.freeDelivery,
       lines: lines.map((l) => ({ unitPrice: l.memberPrice, quantity: l.quantity })),
     });
@@ -1111,6 +1111,8 @@ module.exports = {
   settleWebhookPayment,
   sweep,
   getMemberContext,
+  assertCouponAllowed,
+  MEMBER_COUPON_MESSAGE,
   priceLines,
   priceCart,
   getMyPricing,

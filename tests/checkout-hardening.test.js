@@ -10,6 +10,8 @@ const sqlModule = path.resolve(__dirname, "../config/sql.js");
 
 let cart = { price: 1000, quantity: 1, inventory: 50 };
 const inserts = [];
+// Saved member/coupon discount split per order (UPDATE orders SET member_discount, coupon_discount).
+const splits = [];
 
 const makeConnection = () => ({
   beginTransaction: async () => {},
@@ -18,7 +20,11 @@ const makeConnection = () => ({
   release: () => {},
   execute: async (sql, params) => {
     const q = sql.replace(/\s+/g, " ").trim().toLowerCase();
-    if (q.startsWith("select id, coupon_code from carts")) return [[{ id: "cart1", coupon_code: null }]];
+    if (q.startsWith("select id, coupon_code from carts")) return [[{ id: "cart1", coupon_code: cart.coupon || null }]];
+    if (q.includes("from coupons where code = ?")) {
+      return [[{ code: "SAVE10", discount_type: "percentage", discount_value: 10, min_order: 0, max_discount: null, expiry: null, active: 1 }]];
+    }
+    if (q.startsWith("update orders set member_discount")) splits.push({ member: params[0], coupon: params[1] });
     if (q.includes("from cart_items ci")) {
       return [[{ id: "ci1", variant_id: "v1", quantity: cart.quantity, price_snapshot: cart.price, product_id: "p1", product_name: "Black Tee", product_mrp: cart.price, product_image: null, size: "M", color: "Black", inventory: cart.inventory }]];
     }
@@ -50,7 +56,11 @@ require.cache[sqlModule] = {
 };
 
 const membership = require("../services/membership.service");
-membership.priceLines = async (_c, _u, lines) => ({ member: null, unitPrices: lines.map((l) => Number(l.price)), maxTotalDiscountPercent: null });
+// cart.member: the customer is an active member (15% off the selling price).
+membership.priceLines = async (_c, _u, lines) =>
+  cart.member
+    ? { member: { planName: "KOVENIK MEMBER", freeDelivery: true }, unitPrices: lines.map((l) => Number(l.price) * 0.85), maxTotalDiscountPercent: 60 }
+    : { member: null, unitPrices: lines.map((l) => Number(l.price)), maxTotalDiscountPercent: null };
 require("../services/inventory-history.service").recordVariantDelta = async () => {};
 const orderService = require("../services/order.service");
 const orderEmail = require("../services/order-email.service");
@@ -71,7 +81,37 @@ const call = async (body, headers = {}) => {
 test.beforeEach(() => {
   cart = { price: 1000, quantity: 1, inventory: 50 };
   inserts.length = 0;
+  splits.length = 0;
   idempotency.clear();
+});
+
+// ---- membership and coupons never combine ----------------------------------------------
+
+test("an active member with a coupon on the cart is refused at place-order; nothing is created", async () => {
+  cart = { price: 1000, quantity: 1, inventory: 50, member: true, coupon: "SAVE10" };
+  await assert.rejects(() => place(), (error) => {
+    assert.equal(error.code, "MEMBER_COUPON_NOT_ALLOWED");
+    assert.equal(error.statusCode, 400);
+    assert.match(error.message, /Coupons can't be combined with membership discount\./);
+    return true;
+  });
+  assert.equal(inserts.length, 0);
+  const res = await call({ paymentMethod: "cod", shippingAddress: goodAddress });
+  assert.equal(res.statusCode, 400);
+  assert.equal(res.body.code, "MEMBER_COUPON_NOT_ALLOWED");
+});
+
+test("member and coupon discounts are saved separately; a member's coupon_discount is always 0", async () => {
+  cart = { price: 1000, quantity: 2, inventory: 50, member: true };
+  const memberOrder = await place();
+  assert.deepEqual(splits[0], { member: 300, coupon: 0 }); // 2 x (1000 - 850)
+  assert.equal(memberOrder.totalAmount, 1700 + 29); // free member shipping + COD fee
+  assert.ok(memberOrder.totalAmount >= 0);
+
+  cart = { price: 1000, quantity: 2, inventory: 50, coupon: "SAVE10" };
+  const couponOrder = await place();
+  assert.deepEqual(splits[1], { member: 0, coupon: 200 });
+  assert.equal(couponOrder.totalAmount, 1800 + 49 + 29);
 });
 
 // ---- price / stock changed mid-checkout -----------------------------------------------
