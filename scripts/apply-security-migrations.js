@@ -11,6 +11,7 @@ require("dotenv").config();
 const fs = require("fs");
 const path = require("path");
 const mysql = require("mysql2/promise");
+const { buildSslOption } = require("../config/db-ssl");
 
 const read = (name) => fs.readFileSync(path.join(__dirname, "sql", name), "utf8");
 
@@ -32,7 +33,7 @@ const statements = (sql) =>
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
     database: process.env.DB_NAME,
-    ssl: /aivencloud\.com$/.test(process.env.DB_HOST || "") ? { rejectUnauthorized: false } : undefined,
+    ssl: buildSslOption(),
   });
 
   try {

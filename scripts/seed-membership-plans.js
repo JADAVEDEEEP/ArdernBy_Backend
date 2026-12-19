@@ -14,6 +14,7 @@
 require("dotenv").config();
 const crypto = require("crypto");
 const mysql = require("mysql2/promise");
+const { buildSslOption } = require("../config/db-ssl");
 
 const PLAN = {
   slug: "kovenik-member",
@@ -46,7 +47,7 @@ const LEGACY_SLUGS = ["bronze", "silver", "gold"];
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
     database: process.env.DB_NAME,
-    ssl: /aivencloud\.com$/.test(process.env.DB_HOST || "") ? { rejectUnauthorized: false } : undefined,
+    ssl: buildSslOption(),
   });
 
   try {

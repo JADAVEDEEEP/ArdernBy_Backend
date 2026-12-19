@@ -308,8 +308,12 @@ const createRequest = async ({ userId, orderId, reasonCode, description, items, 
 
     const saved = await withConnection(async (connection) => {
       // The order row is locked: two requests for the same units are served one after the other.
+      // The lock is a plain statement of its own: TiDB silently takes no lock when FOR UPDATE is
+      // combined with the delivery-age subquery (subquery + COLLATE + LIMIT 1), which let
+      // simultaneous requests all save a return.
+      await connection.execute("SELECT id FROM orders WHERE id = ? AND user_id = ? LIMIT 1 FOR UPDATE", [orderId, userId]);
       const [orders] = await connection.execute(
-        `SELECT ${ORDER_COLUMNS}, ${await deliveryDate.ageSql(connection)} FROM orders WHERE id = ? AND user_id = ? LIMIT 1 FOR UPDATE`,
+        `SELECT ${ORDER_COLUMNS}, ${await deliveryDate.ageSql(connection)} FROM orders WHERE id = ? AND user_id = ? LIMIT 1`,
         [orderId, userId]
       );
       const order = orders[0];

@@ -85,7 +85,11 @@ const loadAllProducts = async ({
 }) => {
   const pool = await poolPromise;
 
-  const offset = (page - 1) * limit;
+  // LIMIT/OFFSET are written into the SQL as checked whole numbers, not `?` placeholders:
+  // TiDB rejects placeholders in LIMIT inside prepared statements (pool.execute).
+  const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 20, 1), 100);
+  const safePage = Math.max(Number.parseInt(page, 10) || 1, 1);
+  const offset = (safePage - 1) * safeLimit;
 
   const searchValue = search || null;
   const categoryValue = category || null;
@@ -131,8 +135,8 @@ const loadAllProducts = async ({
           OR FIND_IN_SET(?, REPLACE(tags, ' ', '')) > 0
         )
         AND ${NOT_HIDDEN}
-      ORDER BY created_at DESC
-      LIMIT ? OFFSET ?
+      ORDER BY created_at DESC, id DESC
+      LIMIT ${safeLimit} OFFSET ${offset}
     `,
     [
       searchValue,
@@ -141,8 +145,6 @@ const loadAllProducts = async ({
       categoryValue,
       categoryValue,
       categoryValue,
-      Number(limit),
-      Number(offset),
     ]
   );
 

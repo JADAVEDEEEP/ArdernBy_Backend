@@ -19,6 +19,25 @@ const pool = mysql.createPool({
   queueLimit: 0,
 });
 
+// TiDB only: READ COMMITTED for every pooled connection.
+// The app often locks a row (SELECT ... FOR UPDATE) and then reads related rows with a plain
+// SELECT (stock, coupon limits, return/cancel budgets, payments). Those reads must see what the
+// previous lock holder committed. MySQL/InnoDB does that under REPEATABLE READ because its
+// snapshot starts at the first plain read, after the lock wait. TiDB's REPEATABLE READ snapshot
+// starts with the transaction, before the lock wait, so two simultaneous requests could both
+// pass the check. Under READ COMMITTED TiDB gives each statement a fresh snapshot.
+// MySQL servers (Aiven, local tests) are left exactly as they were.
+const isTiDB = (connection) =>
+  /tidb/i.test((connection && connection._handshakePacket && connection._handshakePacket.serverVersion) || "");
+
+pool.on("connection", (connection) => {
+  if (!isTiDB(connection)) return;
+  // Queued before any app query on this connection, so it always runs first.
+  connection.query("SET SESSION transaction_isolation = 'READ-COMMITTED'", (error) => {
+    if (error) console.error("❌ Could not set READ COMMITTED on a TiDB connection:", describeError(error));
+  });
+});
+
 const poolPromise = (async () => {
   try {
     const connection = await pool.getConnection();
@@ -31,6 +50,8 @@ const poolPromise = (async () => {
       const [rows] = await connection.query("SHOW SESSION STATUS LIKE 'Ssl_cipher'");
       const cipher = rows[0] && rows[0].Value;
       console.log(cipher ? `🔒 DB TLS: on (${cipher})` : "⚠️ DB TLS: off (set DB_SSL=required or verify)");
+      const [[iso]] = await connection.query("SELECT @@transaction_isolation AS level, VERSION() AS version");
+      console.log(`🔁 DB isolation: ${iso.level} (${/tidb/i.test(iso.version) ? "TiDB" : "MySQL"})`);
     } catch (_) {
       console.log("ℹ️ DB TLS status could not be read");
     }

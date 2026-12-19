@@ -10,6 +10,7 @@ require("dotenv").config();
 const fs = require("fs");
 const path = require("path");
 const mysql = require("mysql2/promise");
+const { buildSslOption } = require("../config/db-ssl");
 
 const TABLES = ["newsletter_subscribers", "newsletter_tokens"];
 
@@ -21,7 +22,7 @@ const TABLES = ["newsletter_subscribers", "newsletter_tokens"];
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
     database: process.env.DB_NAME,
-    ssl: /aivencloud\.com$/.test(process.env.DB_HOST || "") ? { rejectUnauthorized: false } : undefined,
+    ssl: buildSslOption(),
     multipleStatements: true,
   });
 
