@@ -77,7 +77,7 @@ const run = async (sql, p = []) => {
   if (t.startsWith("select 1 from product_variants pv") || t.includes("from product_variants pv")) return [[]];
   if (t.includes("from product_images where product_id")) return [[]];
   if (t.startsWith("delete from")) return [{ affectedRows: 1 }];
-  if (t.startsWith("select id from products where id = ? limit 1")) return [[{ id: "p1" }]];
+  if (t.startsWith("select id from products where id = ? limit 1") || t.startsWith("select id, is_member_drop from products where id = ? limit 1")) return [[{ id: "p1", is_member_drop: 0 }]];
 
   throw new Error(`product-inventory-history fake DB: unhandled SQL: ${t}`);
 };

@@ -137,6 +137,11 @@ const run = async (sql, p = []) => {
     return [rows.slice(0, 1)];
   }
 
+  // Featured Drop check in loadRules: state.dropIds lists product ids that are members-only drops.
+  if (t.startsWith("select id from products where is_member_drop = 1 and id in")) {
+    return [(state.dropIds || []).filter((id) => p.includes(id)).map((id) => ({ id }))];
+  }
+
   if (t.includes("from membership_product_prices")) {
     return [state.rules.filter((r) => r.plan_id === p[0] && p.slice(1).includes(r.product_id))];
   }

@@ -3,6 +3,7 @@ const razorpay = require("./razorpay.service");
 const { poolPromise } = require("../config/sql");
 const inventoryHistory = require("./inventory-history.service");
 const membershipService = require("./membership.service");
+const dropService = require("./drop.service");
 const deliveryDate = require("./delivery-date.service");
 const payStatus = require("../utils/payment-status");
 const couponRedemption = require("./coupon-redemption.service");
@@ -107,6 +108,10 @@ const quoteCart = async (connection, userId, { isOnline }) => {
     if (cartItems.length === 0) {
       throw new Error("Cart is empty.");
     }
+
+    // Members-only drops: still a member, and the drop still live? Checked again here because
+    // membership can lapse (or a drop end) between adding to the bag and placing the order.
+    await dropService.assertCanOrder(connection, userId, cartItems);
 
     // --------------------------------------
     // 3. CHECK INVENTORY

@@ -68,6 +68,7 @@ const acquire = async (key) => {
 
 const run = async (sql, p, conn) => {
   const t = norm(sql);
+  if (t.includes("left join featured_drops")) return [[]]; // no members-only drops in these carts
 
   if (t.startsWith("select id, coupon_code from carts")) return [[{ id: state.cart.id, coupon_code: null }]];
   if (t.includes("from cart_items ci")) {

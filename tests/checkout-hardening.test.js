@@ -25,6 +25,7 @@ const makeConnection = () => ({
       return [[{ code: "SAVE10", discount_type: "percentage", discount_value: 10, min_order: 0, max_discount: null, expiry: null, active: 1 }]];
     }
     if (q.startsWith("update orders set member_discount")) splits.push({ member: params[0], coupon: params[1] });
+    if (q.includes("left join featured_drops")) return [[]]; // no members-only drops in these carts
     if (q.includes("from cart_items ci")) {
       return [[{ id: "ci1", variant_id: "v1", quantity: cart.quantity, price_snapshot: cart.price, product_id: "p1", product_name: "Black Tee", product_mrp: cart.price, product_image: null, size: "M", color: "Black", inventory: cart.inventory }]];
     }

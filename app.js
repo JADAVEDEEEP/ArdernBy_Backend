@@ -125,6 +125,8 @@ app.use("/api/superadmin", superAdminRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api/returns", returnRouter);
 app.use("/api/banners", bannerRouter);
+// Members-only Featured Drops (never cached: see routes/drop.routes.js).
+app.use("/api/drops", require("./routes/drop.routes"));
 app.use("/api/support", require("./routes/support.routes"));
 app.use("/api/newsletter", require("./routes/newsletter.routes"));
 

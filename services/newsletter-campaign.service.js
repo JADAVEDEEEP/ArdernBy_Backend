@@ -134,7 +134,7 @@ const loadProducts = async (slugs, pool) => {
   const [rows] = await pool.execute(
     `SELECT p.slug, p.name, p.price,
             (SELECT image_url FROM product_images WHERE product_id = p.id ORDER BY is_primary DESC, sort_order ASC LIMIT 1) AS image
-       FROM products p WHERE p.slug IN (${slugs.map(() => "?").join(",")})`,
+       FROM products p WHERE p.is_member_drop = 0 AND p.slug IN (${slugs.map(() => "?").join(",")})`,
     slugs
   );
   return Object.fromEntries(rows.map((r) => [r.slug, { slug: r.slug, name: r.name, price: Number(r.price), image: r.image || "" }]));
@@ -143,7 +143,9 @@ const loadProducts = async (slugs, pool) => {
 const searchProducts = async (term, deps = {}) => {
   const pool = deps.pool || (await poolPromise);
   const q = typeof term === "string" ? term.normalize("NFC").trim().toLowerCase().slice(0, 80) : "";
-  const where = q ? "WHERE LOWER(p.name) LIKE ? ESCAPE '|' OR LOWER(p.slug) LIKE ? ESCAPE '|'" : "";
+  const where = q
+    ? "WHERE p.is_member_drop = 0 AND (LOWER(p.name) LIKE ? ESCAPE '|' OR LOWER(p.slug) LIKE ? ESCAPE '|')"
+    : "WHERE p.is_member_drop = 0";
   const [rows] = await pool.execute(
     `SELECT p.slug, p.name, p.price,
             (SELECT image_url FROM product_images WHERE product_id = p.id ORDER BY is_primary DESC, sort_order ASC LIMIT 1) AS image

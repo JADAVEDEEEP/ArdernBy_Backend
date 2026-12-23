@@ -72,7 +72,7 @@ const requireProduct = async (pool, slug) => {
   let product = null;
   if (typeof slug === "string" && slug && slug.length <= 200) {
     const [rows] = await pool.execute(
-      "SELECT id, slug, name FROM products WHERE slug = ? LIMIT 1",
+      "SELECT id, slug, name FROM products WHERE slug = ? AND is_member_drop = 0 LIMIT 1",
       [slug]
     );
     product = rows[0] || null;

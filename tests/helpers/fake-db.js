@@ -77,6 +77,12 @@ function createFakeDb() {
       db.cart_items = db.cart_items.filter((i) => i.id !== p[0]);
       return { affectedRows: 1 };
     }],
+    // drop.service pruneCart: removes only the listed lines (must come before the whole-cart delete).
+    [/^delete from cart_items where cart_id = \? and id in/, (p) => {
+      const [cartId, ...ids] = p;
+      db.cart_items = db.cart_items.filter((i) => !(i.cart_id === cartId && ids.includes(i.id)));
+      return { affectedRows: ids.length };
+    }],
     [/^delete from cart_items where cart_id = \?/, (p) => {
       db.cart_items = db.cart_items.filter((i) => i.cart_id !== p[0]);
       return { affectedRows: 1 };
@@ -91,6 +97,24 @@ function createFakeDb() {
       if (cart) cart.coupon_code = p[0];
       return { affectedRows: cart ? 1 : 0 };
     }],
+    // drop.service dropInfo: which of these products are members-only drops, and live now.
+    // A test product is a drop when it has is_member_drop: 1; drop_live: true means live now.
+    [/from products p left join featured_drops fd on fd\.product_id = p\.id where p\.is_member_drop = 1 and p\.id in/, (p) =>
+      db.products
+        .filter((x) => Number(x.is_member_drop) === 1 && p.includes(x.id))
+        .map((x) => ({ id: x.id, name: x.name, live: x.drop_live ? 1 : 0 }))],
+    // drop.service listForMember / getForMember: live drops joined to their featured_drops row.
+    [/from products p inner join featured_drops fd on fd\.product_id = p\.id where p\.slug = \? and p\.is_member_drop = 1/, (p) =>
+      db.products.filter((x) => Number(x.is_member_drop) === 1 && x.drop_live && x.slug === p[0])],
+    [/from products p inner join featured_drops fd on fd\.product_id = p\.id where p\.is_member_drop = 1 and fd\.status = 'live'/, () =>
+      db.products.filter((x) => Number(x.is_member_drop) === 1 && x.drop_live)],
+    [/^select id, product_id, image_url, sort_order, is_primary from product_images where product_id in/, () => []],
+    [/^select id, product_id, size, color, inventory, sku from product_variants where product_id in/, (p) =>
+      db.variants.filter((v) => p.includes(v.product_id))],
+    [/from membership_product_prices where plan_id = \?/, () => []],
+    // membership.service loadRules: drops never get the member discount.
+    [/^select id from products where is_member_drop = 1 and id in/, (p) =>
+      db.products.filter((x) => Number(x.is_member_drop) === 1 && p.includes(x.id)).map((x) => ({ id: x.id }))],
     [/from coupons where code = \? limit 1/, (p) =>
       db.coupons.filter((c) => c.code === p[0])],
     // membership.service getCurrentTerm (the active term, if any).
@@ -122,6 +146,10 @@ function createFakeDb() {
       }
       throw new Error(`FakeDb: unhandled SQL: ${text}`);
     },
+    // pool.query is used for IN (...) lists; same answers as execute here.
+    async query(sql, params = []) {
+      return pool.execute(sql, params);
+    },
   };
 
   return { db, pool };
@@ -151,6 +179,7 @@ async function callController(handler, { user, body = {}, params = {} } = {}) {
       payload = data;
       return res;
     },
+    setHeader() {},
   };
   await handler({ user, body, params }, res);
   return { status, body: payload };

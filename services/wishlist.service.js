@@ -47,6 +47,7 @@ const getWishlist = async (userId) => {
         ON w.product_id = p.id
 
       WHERE w.user_id = ?
+        AND p.is_member_drop = 0
 
       ORDER BY w.created_at DESC
     `,
@@ -78,6 +79,7 @@ const addToWishlist = async ({
         inventory
       FROM products
       WHERE id = ?
+        AND is_member_drop = 0
       LIMIT 1
     `,
     [productId]

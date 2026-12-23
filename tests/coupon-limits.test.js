@@ -63,6 +63,7 @@ const makeConnection = (userId) => {
         await lock(cartLock(params[0]));
         return [[{ id: `cart-${params[0]}`, coupon_code: "SAVE10" }]];
       }
+      if (q.includes("left join featured_drops")) return [[]]; // no members-only drops in these carts
       if (q.includes("from cart_items ci")) {
         return [[{ id: "ci1", variant_id: "v1", quantity: 1, price_snapshot: 1000, product_id: "p1", product_name: "Shirt", product_mrp: 1000, product_image: null, size: "M", color: "Black", inventory: 999 }]];
       }

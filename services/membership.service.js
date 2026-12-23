@@ -621,7 +621,14 @@ const loadRules = async (executor, planId, productIds) => {
      WHERE plan_id = ? AND product_id IN (${ids.map(() => "?").join(",")})`,
     [planId, ...ids]
   );
-  return new Map(rows.map((r) => [r.product_id, r]));
+  const rules = new Map(rows.map((r) => [r.product_id, r]));
+  // Members-only Featured Drops are sold at their own price: no extra member discount.
+  const [drops] = await executor.execute(
+    `SELECT id FROM products WHERE is_member_drop = 1 AND id IN (${ids.map(() => "?").join(",")})`,
+    ids
+  );
+  for (const d of drops) rules.set(d.id, { product_id: d.id, eligible: 0, member_price: null });
+  return rules;
 };
 
 // lines: [{ productId, price, mrp }]. Returns the member context (or null) and
@@ -732,7 +739,8 @@ const getPreviewPricing = async (productIds) => {
   if (!plan) return { plan: null, prices: {} };
 
   const where = ids ? `WHERE id IN (${ids.map(() => "?").join(",")})` : "";
-  const [products] = await pool.execute(`SELECT id, price, mrp FROM products ${where} LIMIT 500`, ids || []);
+  const dropFilter = `${where ? " AND" : "WHERE"} is_member_drop = 0`;
+  const [products] = await pool.execute(`SELECT id, price, mrp FROM products ${where}${dropFilter} LIMIT 500`, ids || []);
   const [settings, rules] = await Promise.all([
     getSettings(pool),
     loadRules(pool, plan.id, products.map((p) => p.id)),
@@ -1043,7 +1051,7 @@ const adminChangeStatus = async ({ subscriptionId, userId, planId, action, reaso
 
 const adminListProductRules = async (planId) => {
   const pool = await poolPromise;
-  const [products] = await pool.execute("SELECT id, name, price, mrp FROM products ORDER BY name ASC LIMIT 500");
+  const [products] = await pool.execute("SELECT id, name, price, mrp FROM products WHERE is_member_drop = 0 ORDER BY name ASC LIMIT 500");
   const [rules] = await pool.execute(
     "SELECT product_id, eligible, member_price FROM membership_product_prices WHERE plan_id = ?",
     [planId]

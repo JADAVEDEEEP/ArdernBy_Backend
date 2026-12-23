@@ -2,6 +2,7 @@ const { randomUUID } = require("crypto");
 const { poolPromise } = require("../config/sql");
 const couponService = require("./coupon.service");
 const membershipService = require("./membership.service");
+const dropService = require("./drop.service");
 const { calculateOrderTotals } = require("../utils/pricing");
 
 const INSUFFICIENT_STOCK_MESSAGE = "Insufficient variant inventory.";
@@ -142,9 +143,13 @@ ORDER BY ci.created_at ASC
     [cart.id]
   );
 
+  // Members-only drops the customer can no longer buy (membership expired, drop ended) leave the bag.
+  const removedDropLines = await dropService.pruneCart(pool, userId, cart.id, itemRows);
+
   return {
     cart,
-    items: itemRows,
+    items: removedDropLines.length ? itemRows.filter((i) => !removedDropLines.includes(i.id)) : itemRows,
+    ...(removedDropLines.length ? { removedDrops: removedDropLines.length } : {}),
   };
 };
 
@@ -269,6 +274,9 @@ const addCartItem = async (userId, item) => {
   if (productRows.length === 0) {
     throw new Error("Product not found.");
   }
+
+  // A members-only drop is "not found" for anyone who may not buy it right now.
+  await dropService.assertCanAddToCart(pool, userId, product_id);
 
   const product = productRows[0];
 

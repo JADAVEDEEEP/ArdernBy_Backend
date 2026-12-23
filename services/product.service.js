@@ -28,6 +28,11 @@ const AUDIT_FIELDS = [
 // on its own page. Remove the tag to bring it back.
 const NOT_HIDDEN = "FIND_IN_SET('hidden', REPLACE(COALESCE(tags, ''), ' ', '')) = 0";
 
+// Members-only Featured Drop products (scripts/sql/member_drops_phase1.sql) never appear in the
+// public shop: not listed, not searched, and /api/products/<slug> answers 404 for them. Members
+// read them through /api/drops (services/drop.service.js), which checks the membership first.
+const NOT_MEMBER_DROP = "is_member_drop = 0";
+
 const productSnapshot = async (pool, id) => {
   try {
     const [rows] = await pool.execute(
@@ -135,6 +140,7 @@ const loadAllProducts = async ({
           OR FIND_IN_SET(?, REPLACE(tags, ' ', '')) > 0
         )
         AND ${NOT_HIDDEN}
+        AND ${NOT_MEMBER_DROP}
       ORDER BY created_at DESC, id DESC
       LIMIT ${safeLimit} OFFSET ${offset}
     `,
@@ -165,6 +171,7 @@ const loadAllProducts = async ({
           OR FIND_IN_SET(?, REPLACE(tags, ' ', '')) > 0
         )
         AND ${NOT_HIDDEN}
+        AND ${NOT_MEMBER_DROP}
     `,
     [
       searchValue,
@@ -237,7 +244,9 @@ const loadAllProducts = async ({
 // GET SINGLE PRODUCT BY SLUG
 // ==========================================
 
-const getProductBySlug = async (slug) => {
+// memberDrop: false (default) = a normal shop product only; true = a Featured Drop product only.
+// Callers that pass true must have checked the reader's access (drop.service / admin routes).
+const getProductBySlug = async (slug, { memberDrop = false } = {}) => {
   const pool = await poolPromise;
 
   const [rows] = await pool.execute(
@@ -270,6 +279,7 @@ const getProductBySlug = async (slug) => {
       FROM products
       WHERE slug = ?
         AND ${NOT_HIDDEN}
+        AND is_member_drop = ${memberDrop ? 1 : 0}
       LIMIT 1
     `,
     [slug]
@@ -322,7 +332,10 @@ const assertStock = (value, label) => {
   }
 };
 
-const createProduct = async (product, files = [], actor = null) => {
+// options.memberDrop: only drop.service sets it. Anything a client sends in the body is ignored,
+// so the normal "Add Product" API can never create a drop (or a drop a shop product).
+const createProduct = async (product, files = [], actor = null, options = {}) => {
+  const memberDrop = options.memberDrop === true;
   const pool = await poolPromise;
 
   const {
@@ -408,6 +421,7 @@ const createProduct = async (product, files = [], actor = null) => {
     `
       INSERT INTO products
       (
+        ${memberDrop ? "is_member_drop," : ""}
         id,
         slug,
         name,
@@ -435,6 +449,7 @@ const createProduct = async (product, files = [], actor = null) => {
       )
       VALUES
       (
+        ${memberDrop ? "1," : ""}
         ?,
         ?,
         ?,
@@ -610,7 +625,7 @@ const createProduct = async (product, files = [], actor = null) => {
     });
   }
 
-  return getProductBySlug(slug);
+  return getProductBySlug(slug, { memberDrop });
 };
 
 // ==========================================
@@ -665,7 +680,7 @@ const updateProduct = async (id, product, files = [], actor = null) => {
   }
 
   const [existingRows] = await pool.execute(
-    "SELECT id FROM products WHERE id = ? LIMIT 1",
+    "SELECT id, is_member_drop FROM products WHERE id = ? LIMIT 1",
     [id]
   );
 
@@ -962,7 +977,7 @@ const updateProduct = async (id, product, files = [], actor = null) => {
     }
   }
 
-  return getProductBySlug(slug);
+  return getProductBySlug(slug, { memberDrop: Number(existingRows[0].is_member_drop) === 1 });
 };
 
 

@@ -71,6 +71,18 @@ adminRouter.put("/banners/:id", writeLimiter, ...bannerImages, banners.updateBan
 adminRouter.patch("/banners/:id/active", writeLimiter, banners.setBannerActive);
 adminRouter.delete("/banners/:id", writeLimiter, banners.deleteBanner);
 
+// Members-only Featured Drops: create / edit / delete / reorder / publish (audited).
+// Images go through the same upload + signature check as normal products.
+const drops = require("../controller/drop.controller");
+const dropImages = [upload.array("images", 6), upload.verifyImageSignatures];
+adminRouter.get("/drops", drops.adminList);
+adminRouter.get("/drops/:id", drops.adminGet);
+adminRouter.post("/drops", writeLimiter, ...dropImages, drops.adminCreate);
+adminRouter.put("/drops/order", writeLimiter, drops.adminReorder);
+adminRouter.put("/drops/:id", writeLimiter, ...dropImages, drops.adminUpdate);
+adminRouter.patch("/drops/:id/status", writeLimiter, drops.adminSetStatus);
+adminRouter.delete("/drops/:id", writeLimiter, drops.adminDelete);
+
 // Membership plans, purchases, product rules and manual status changes (audited).
 const membership = require("../controller/membership.controller");
 adminRouter.get("/membership/plans", membership.adminPlans);

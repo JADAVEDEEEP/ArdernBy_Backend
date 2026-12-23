@@ -66,6 +66,7 @@ const makeConnection = (price, quantity) => ({
   execute: async (sql, params) => {
     const q = sql.replace(/\s+/g, " ").trim().toLowerCase();
     if (q.startsWith("select id, coupon_code from carts")) return [[{ id: "cart1", coupon_code: null }]];
+    if (q.includes("left join featured_drops")) return [[]]; // no members-only drops in these carts
     if (q.includes("from cart_items ci")) {
       return [[{ id: "ci1", variant_id: "v1", quantity, price_snapshot: price, product_id: "p1", product_name: "Shirt", product_mrp: price, product_image: null, size: "M", color: "Black", inventory: 50 }]];
     }
