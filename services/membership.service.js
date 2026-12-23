@@ -622,12 +622,7 @@ const loadRules = async (executor, planId, productIds) => {
     [planId, ...ids]
   );
   const rules = new Map(rows.map((r) => [r.product_id, r]));
-  // Members-only Featured Drops are sold at their own price: no extra member discount.
-  const [drops] = await executor.execute(
-    `SELECT id FROM products WHERE is_member_drop = 1 AND id IN (${ids.map(() => "?").join(",")})`,
-    ids
-  );
-  for (const d of drops) rules.set(d.id, { product_id: d.id, eligible: 0, member_price: null });
+  // Featured Drops get the member price like any other product (decided 2026-12-23).
   return rules;
 };
 

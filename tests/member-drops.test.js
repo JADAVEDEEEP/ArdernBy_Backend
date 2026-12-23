@@ -84,12 +84,14 @@ test("placing an order re-checks: expired member or ended drop is refused with D
   await dropService.assertCanOrder(pool, OTHER.id, [{ product_id: "p1" }]); // no drops: nothing to check
 });
 
-test("drops are sold at their own price: no member 15% on a drop, normal items still get it", async () => {
+test("drops get the member price like any other product", async () => {
   const priced = await membership.priceLines(pool, MEMBER.id, [
     { productId: "d1", price: 4999, mrp: 5999 },
     { productId: "p1", price: 1000, mrp: 1500 },
+    { productId: "p1", price: 4999, mrp: 5999 },
   ]);
-  assert.equal(priced.unitPrices[0], 4999);
+  assert.ok(priced.unitPrices[0] < 4999);
+  assert.equal(priced.unitPrices[0], priced.unitPrices[2]);
   assert.equal(priced.unitPrices[1], 850);
 });
 

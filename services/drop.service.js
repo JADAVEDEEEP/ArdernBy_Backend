@@ -148,6 +148,10 @@ const attachMedia = async (pool, products) => {
 const PRODUCT_COLUMNS = `
   p.id, p.slug, p.name, p.category_label, p.fit, p.fabric, p.coverage,
   p.price, p.mrp, p.best_price, p.description, p.fabric_details, p.wash_care, p.tags,
+  p.best_seller, p.new_arrival, p.trending, p.limited_edition,
+  COALESCE((SELECT ROUND(AVG(pr.rating), 1) FROM product_reviews pr WHERE pr.product_id = p.id), 0) AS rating,
+  (SELECT COUNT(*) FROM product_reviews pr WHERE pr.product_id = p.id) AS review_count,
+  1 AS is_member_drop,
   COALESCE((SELECT SUM(GREATEST(pv.inventory, 0)) FROM product_variants pv WHERE pv.product_id = p.id), 0) AS inventory,
   p.created_at, p.updated_at`;
 
@@ -539,6 +543,90 @@ const adminDelete = async (id, actor) => {
   return true;
 };
 
+// ---- full product form ("Add Product" with type Featured Drop) -----------------
+// Every normal product field comes from the product form; only the drop settings are read here.
+const readDropSettings = (fields, existing = null) => ({
+  dropTitle: fields.dropTitle !== undefined && fields.dropTitle !== ""
+    ? cleanText("Drop title", fields.dropTitle, 150, { required: true })
+    : existing ? existing.drop_title : "Featured Drop",
+  status: fields.dropStatus ? cleanStatus(fields.dropStatus) : existing ? existing.drop_status : "live",
+  displayOrder: fields.dropOrder !== undefined ? cleanOrder(fields.dropOrder) : existing ? existing.display_order : null,
+});
+
+const adminCreateFromProduct = async (body, files, actor) => {
+  const settings = readDropSettings(body || {});
+  const name = cleanText("Name", body && body.name, 200, { required: true });
+  const pool = await poolPromise;
+  let displayOrder = settings.displayOrder;
+  try {
+    const [[count]] = await pool.execute(
+      "SELECT COUNT(*) AS total, COALESCE(MAX(display_order), -1) AS top FROM featured_drops"
+    );
+    if (Number(count.total) >= MAX_DROPS) throw httpError(`You can keep at most ${MAX_DROPS} Featured Drops.`);
+    if (displayOrder === null) displayOrder = Math.min(Number(count.top) + 1, MAX_ORDER);
+  } catch (error) {
+    if (notReady(error)) throw httpError(NOT_READY_MESSAGE, 503);
+    throw error;
+  }
+
+  const id = randomUUID();
+  await productService.createProduct(
+    {
+      ...body,
+      id,
+      slug: `${slugify(name)}-drop-${id.slice(0, 8)}`,
+      name,
+      category_slug: null,
+      category_label: (body.category_label || "").trim() || "Featured Drop",
+    },
+    files,
+    actor,
+    { memberDrop: true }
+  );
+  try {
+    await pool.execute(
+      `INSERT INTO featured_drops (product_id, drop_title, status, display_order, created_at, updated_at)
+       VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())`,
+      [id, settings.dropTitle, settings.status, displayOrder]
+    );
+  } catch (error) {
+    await productService.deleteProduct(id).catch(() => {});
+    throw error;
+  }
+  if (actor) {
+    await audit.record({
+      actor,
+      action: "drop.create",
+      resourceType: "product",
+      resourceId: id,
+      after: { dropTitle: settings.dropTitle, status: settings.status, displayOrder },
+    });
+  }
+  return adminGet(id);
+};
+
+// After a full-form save of a drop: apply the drop settings it sent (title, status, order).
+const adminUpdateSettings = async (id, fields, actor) => {
+  if (!fields || (fields.dropStatus === undefined && fields.dropTitle === undefined && fields.dropOrder === undefined)) return;
+  const pool = await poolPromise;
+  const existing = await adminGetRow(pool, id);
+  const next = readDropSettings(fields, existing);
+  await pool.execute(
+    `UPDATE featured_drops SET drop_title = ?, status = ?, display_order = ?, updated_at = UTC_TIMESTAMP() WHERE product_id = ?`,
+    [next.dropTitle, next.status, next.displayOrder ?? existing.display_order, id]
+  );
+  if (actor) {
+    await audit.record({
+      actor,
+      action: "drop.update",
+      resourceType: "product",
+      resourceId: id,
+      before: { dropTitle: existing.drop_title, status: existing.drop_status, displayOrder: existing.display_order },
+      after: next,
+    });
+  }
+};
+
 module.exports = {
   STATUSES,
   hasAccess,
@@ -550,6 +638,8 @@ module.exports = {
   adminList,
   adminGet,
   adminCreate,
+  adminCreateFromProduct,
+  adminUpdateSettings,
   adminUpdate,
   adminSetStatus,
   adminReorder,

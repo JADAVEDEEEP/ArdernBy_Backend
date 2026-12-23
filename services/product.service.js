@@ -688,6 +688,13 @@ const updateProduct = async (id, product, files = [], actor = null) => {
     throw new Error("Product not found.");
   }
 
+  // A Featured Drop keeps its own slug (its /drops link) and never gets a shop category.
+  const isDrop = Number(existingRows[0].is_member_drop) === 1;
+  const finalSlug = isDrop
+    ? (await pool.execute("SELECT slug FROM products WHERE id = ? LIMIT 1", [id]))[0][0].slug
+    : slug;
+  const finalCategory = isDrop ? null : category_slug || null;
+
   assertMoney(price, "Price");
   assertMoney(mrp, "MRP");
   assertMoney(best_price, "Best price");
@@ -718,9 +725,9 @@ const updateProduct = async (id, product, files = [], actor = null) => {
       WHERE id = ?
     `,
     [
-      slug,
+      finalSlug,
       name,
-      category_slug || null,
+      finalCategory,
       category_label,
       fit,
       fabric,
@@ -977,7 +984,7 @@ const updateProduct = async (id, product, files = [], actor = null) => {
     }
   }
 
-  return getProductBySlug(slug, { memberDrop: Number(existingRows[0].is_member_drop) === 1 });
+  return getProductBySlug(finalSlug, { memberDrop: isDrop });
 };
 
 

@@ -72,7 +72,10 @@ const requireProduct = async (pool, slug) => {
   let product = null;
   if (typeof slug === "string" && slug && slug.length <= 200) {
     const [rows] = await pool.execute(
-      "SELECT id, slug, name FROM products WHERE slug = ? AND is_member_drop = 0 LIMIT 1",
+      `SELECT id, slug, name FROM products WHERE slug = ?
+          AND (is_member_drop = 0
+               OR EXISTS (SELECT 1 FROM featured_drops fd WHERE fd.product_id = products.id AND fd.status IN ('live', 'ended')))
+        LIMIT 1`,
       [slug]
     );
     product = rows[0] || null;

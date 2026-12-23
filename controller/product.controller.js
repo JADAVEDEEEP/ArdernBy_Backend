@@ -73,11 +73,11 @@ const getProduct = async (req, res) => {
 
 const createProduct = async (req, res) => {
   try {
-    const product = await productService.createProduct(
-      req.body,
-      req.files || [],
-      audit.actorFrom(req)
-    );
+    // "Add Product" with type Featured Drop: the same full product, made a members-only drop.
+    const product =
+      req.body && req.body.product_type === "drop"
+        ? await require("../services/drop.service").adminCreateFromProduct(req.body, req.files || [], audit.actorFrom(req))
+        : await productService.createProduct(req.body, req.files || [], audit.actorFrom(req));
 
     return res.status(201).json({
       success: true,
@@ -108,6 +108,10 @@ const updateProduct = async (req, res) => {
       req.files || [],
       audit.actorFrom(req)
     );
+
+    if (req.body && req.body.product_type === "drop") {
+      await require("../services/drop.service").adminUpdateSettings(id, req.body, audit.actorFrom(req));
+    }
 
     return res.status(200).json({
       success: true,

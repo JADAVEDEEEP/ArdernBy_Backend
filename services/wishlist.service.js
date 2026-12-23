@@ -14,6 +14,7 @@ const getWishlist = async (userId) => {
         w.product_id,
         p.slug,
         p.name,
+        p.is_member_drop,
         p.category_slug,
         p.category_label,
         p.fit,
@@ -47,7 +48,8 @@ const getWishlist = async (userId) => {
         ON w.product_id = p.id
 
       WHERE w.user_id = ?
-        AND p.is_member_drop = 0
+        AND (p.is_member_drop = 0
+             OR EXISTS (SELECT 1 FROM featured_drops fd WHERE fd.product_id = p.id AND fd.status = 'live'))
 
       ORDER BY w.created_at DESC
     `,
@@ -76,10 +78,10 @@ const addToWishlist = async ({
       SELECT
         id,
         name,
-        inventory
+        inventory,
+        is_member_drop
       FROM products
       WHERE id = ?
-        AND is_member_drop = 0
       LIMIT 1
     `,
     [productId]
@@ -87,6 +89,17 @@ const addToWishlist = async ({
 
   if (productRows.length === 0) {
     throw new Error("Product not found.");
+  }
+
+  // A Featured Drop can be saved only by a member who can see it, and only while it is live.
+  if (Number(productRows[0].is_member_drop) === 1) {
+    const [liveRows] = await pool.execute(
+      "SELECT 1 FROM featured_drops WHERE product_id = ? AND status = 'live' LIMIT 1",
+      [productId]
+    );
+    if (liveRows.length === 0 || !(await require("./drop.service").hasAccess(pool, userId))) {
+      throw new Error("Product not found.");
+    }
   }
 
   // ==========================================
