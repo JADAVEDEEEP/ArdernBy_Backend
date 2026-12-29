@@ -91,13 +91,13 @@ const addToWishlist = async ({
     throw new Error("Product not found.");
   }
 
-  // A Featured Drop can be saved only by a member who can see it, and only while it is live.
+  // A Featured Drop can be saved only while it is live.
   if (Number(productRows[0].is_member_drop) === 1) {
     const [liveRows] = await pool.execute(
       "SELECT 1 FROM featured_drops WHERE product_id = ? AND status = 'live' LIMIT 1",
       [productId]
     );
-    if (liveRows.length === 0 || !(await require("./drop.service").hasAccess(pool, userId))) {
+    if (liveRows.length === 0) {
       throw new Error("Product not found.");
     }
   }

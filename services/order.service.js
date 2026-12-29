@@ -109,9 +109,9 @@ const quoteCart = async (connection, userId, { isOnline }) => {
       throw new Error("Cart is empty.");
     }
 
-    // Members-only drops: still a member, and the drop still live? Checked again here because
+    // Featured Drops: is the drop still live? Checked again here because
     // membership can lapse (or a drop end) between adding to the bag and placing the order.
-    await dropService.assertCanOrder(connection, userId, cartItems);
+    await dropService.assertCanOrder(connection, cartItems);
 
     // --------------------------------------
     // 3. CHECK INVENTORY

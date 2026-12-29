@@ -1,20 +1,17 @@
 const { randomUUID } = require("crypto");
 const { poolPromise } = require("../config/sql");
 const productService = require("./product.service");
-const membership = require("./membership.service");
 const audit = require("./audit.service");
 
 // ==========================================
-// MEMBERS-ONLY FEATURED DROPS
+// FEATURED DROPS (open to everyone since 2026-12-29; they were members-only before)
 //
-// A drop is a normal product row with products.is_member_drop = 1 plus one row in
-// featured_drops (title, status, order, schedule). See scripts/sql/member_drops_phase1.sql.
+// A drop is a normal product row with products.is_member_drop = 1 (historic column name) plus one
+// row in featured_drops (title, status, order, schedule). See scripts/sql/member_drops_phase1.sql.
 //
-// Who can see a drop: a signed-in customer whose membership term is in force right now
-// (membership.getMemberContext, read from the database on EVERY request, so access ends the
-// moment a term expires). Everyone else gets "not found", never a hint the drop exists.
-// The public product, search, wishlist, review and preview-price queries all exclude drops.
-// Cart add and order placement re-check access here.
+// Guests, customers and members can all see and buy a drop while it is live. A draft, ended or
+// not-yet-started drop is "not found". Drops stay out of the shop list and search: they are read
+// through /api/drops. Cart add and order placement re-check that the drop is still live.
 // ==========================================
 
 const STATUSES = ["draft", "live", "ended"];
@@ -35,7 +32,7 @@ const notFound = () => httpError("Product not found.", 404, "NOT_FOUND");
 const notReady = (error) => Boolean(error) && [1146, 1054].includes(error.errno);
 const NOT_READY_MESSAGE = "Featured Drops are not available yet: the database update has not been applied.";
 
-// A drop members can see and buy right now. Compared in SQL against UTC_TIMESTAMP(), so the
+// A drop shoppers can see and buy right now. Compared in SQL against UTC_TIMESTAMP(), so the
 // answer does not depend on the server's or the database session's time zone.
 const LIVE_SQL = `fd.status = 'live'
   AND (fd.starts_at IS NULL OR fd.starts_at <= UTC_TIMESTAMP())
@@ -51,13 +48,6 @@ const DROP_COLUMNS = `
 
 // ---- access -----------------------------------------------------------------
 
-// true only for a signed-in customer with a membership term in force right now.
-const hasAccess = async (executor, userId) => {
-  if (!userId) return false;
-  const member = await membership.getMemberContext(executor, userId);
-  return Boolean(member);
-};
-
 // Of these product ids, the ones that are Featured Drops, with whether each is live now.
 const dropInfo = async (executor, productIds) => {
   const ids = [...new Set(productIds)].filter(Boolean).map(String);
@@ -72,44 +62,36 @@ const dropInfo = async (executor, productIds) => {
   return new Map(rows.map((r) => [r.id, { name: r.name, live: Number(r.live) === 1 }]));
 };
 
-// Adding to the bag: a drop product is "not found" unless the customer is a member and the drop
-// is live. Normal products pass straight through (one indexed lookup).
-const assertCanAddToCart = async (executor, userId, productId) => {
-  const drops = await dropInfo(executor, [productId]);
-  if (drops.size === 0) return;
-  const info = drops.get(String(productId));
-  if (!info || !info.live || !(await hasAccess(executor, userId))) throw notFound();
+// Adding to the bag: a drop product is "not found" unless the drop is live. Normal products pass
+// straight through (one indexed lookup).
+const assertCanAddToCart = async (executor, productId) => {
+  const info = (await dropInfo(executor, [productId])).get(String(productId));
+  if (info && !info.live) throw notFound();
 };
 
 // Placing an order (createOrder and partial COD both price through order.quoteCart): every drop
-// line must still be live and the customer must still be a member. Membership can lapse, or a
-// drop can end, between adding to the bag and paying.
-const assertCanOrder = async (executor, userId, items) => {
+// line must still be live. A drop can end between adding to the bag and paying.
+const assertCanOrder = async (executor, items) => {
   const drops = await dropInfo(executor, items.map((i) => i.product_id));
-  if (drops.size === 0) return;
-  const member = await hasAccess(executor, userId);
-  const blocked = [...drops.values()].filter((d) => !member || !d.live);
+  const blocked = [...drops.values()].filter((d) => !d.live);
   if (blocked.length === 0) return;
-  const error = httpError(
+  throw httpError(
     blocked.length === 1
-      ? `${blocked[0].name} is a members-only drop that is no longer available to you. Please remove it from your bag.`
-      : "Some members-only drops in your bag are no longer available to you. Please remove them from your bag.",
+      ? `${blocked[0].name} is no longer available. Please remove it from your bag.`
+      : "Some Featured Drops in your bag are no longer available. Please remove them from your bag.",
     409,
     "DROP_UNAVAILABLE"
   );
-  throw error;
 };
 
-// Reading the bag: drop lines the customer may no longer buy (membership expired, drop ended or
-// unpublished) are taken out, so the bag never shows or prices them. Returns the removed line ids.
-const pruneCart = async (executor, userId, cartId, items) => {
+// Reading the bag: drop lines that can no longer be bought (drop ended or unpublished) are taken
+// out, so the bag never shows or prices them. Returns the removed line ids.
+const pruneCart = async (executor, cartId, items) => {
   const drops = await dropInfo(executor, items.map((i) => i.product_id));
-  if (drops.size === 0) return [];
-  const member = await hasAccess(executor, userId);
   const removeIds = items
     .filter((i) => {
       const d = drops.get(String(i.product_id));
-      return d && (!member || !d.live);
+      return d && !d.live;
     })
     .map((i) => i.id);
   if (removeIds.length === 0) return [];
@@ -155,12 +137,11 @@ const PRODUCT_COLUMNS = `
   COALESCE((SELECT SUM(GREATEST(pv.inventory, 0)) FROM product_variants pv WHERE pv.product_id = p.id), 0) AS inventory,
   p.created_at, p.updated_at`;
 
-// ---- member side --------------------------------------------------------------
+// ---- shop side --------------------------------------------------------------
 
-const listForMember = async (userId) => {
+const listLive = async () => {
   const pool = await poolPromise;
   try {
-    if (!(await hasAccess(pool, userId))) throw notFound();
     const [rows] = await pool.execute(
       `SELECT ${PRODUCT_COLUMNS}, ${DROP_COLUMNS}
          FROM products p
@@ -176,11 +157,10 @@ const listForMember = async (userId) => {
   }
 };
 
-const getForMember = async (userId, slug) => {
+const getLive = async (slug) => {
   if (typeof slug !== "string" || !slug || slug.length > 200) throw notFound();
   const pool = await poolPromise;
   try {
-    if (!(await hasAccess(pool, userId))) throw notFound();
     const [rows] = await pool.execute(
       `SELECT ${PRODUCT_COLUMNS}, ${DROP_COLUMNS}
          FROM products p
@@ -629,12 +609,11 @@ const adminUpdateSettings = async (id, fields, actor) => {
 
 module.exports = {
   STATUSES,
-  hasAccess,
   assertCanAddToCart,
   assertCanOrder,
   pruneCart,
-  listForMember,
-  getForMember,
+  listLive,
+  getLive,
   adminList,
   adminGet,
   adminCreate,

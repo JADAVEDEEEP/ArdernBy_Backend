@@ -143,8 +143,8 @@ ORDER BY ci.created_at ASC
     [cart.id]
   );
 
-  // Members-only drops the customer can no longer buy (membership expired, drop ended) leave the bag.
-  const removedDropLines = await dropService.pruneCart(pool, userId, cart.id, itemRows);
+  // Featured Drops that are no longer live leave the bag.
+  const removedDropLines = await dropService.pruneCart(pool, cart.id, itemRows);
 
   return {
     cart,
@@ -275,8 +275,8 @@ const addCartItem = async (userId, item) => {
     throw new Error("Product not found.");
   }
 
-  // A members-only drop is "not found" for anyone who may not buy it right now.
-  await dropService.assertCanAddToCart(pool, userId, product_id);
+  // A Featured Drop that is not live is "not found".
+  await dropService.assertCanAddToCart(pool, product_id);
 
   const product = productRows[0];
 

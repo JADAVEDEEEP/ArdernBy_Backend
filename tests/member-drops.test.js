@@ -1,4 +1,4 @@
-// Members-only Featured Drops: who can see, add and order them.
+// Featured Drops: everyone can see, add and order a live drop; nobody an ended one.
 // Runs the REAL drop / cart / membership services against the in-memory fake pool.
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -42,19 +42,14 @@ test.beforeEach(() => {
 const add = (user, productId, variantId) =>
   callController(cartController.addCartItem, { user, body: { product_id: productId, variant_id: variantId, quantity: 1 } });
 
-test("a non-member cannot add a drop to the bag: it is simply not found", async () => {
-  const res = await add(OTHER, "d1", "dv1");
-  assert.notEqual(res.status, 200);
-  assert.equal(res.body.message, "Product not found.");
-  assert.equal(db.cart_items.length, 0);
-});
-
-test("an active member can add a live drop; nobody can add an ended or unpublished one", async () => {
-  assert.equal((await add(MEMBER, "d1", "dv1")).status, 200);
-  const ended = await add(MEMBER, "d2", "dv2");
-  assert.notEqual(ended.status, 200);
-  assert.equal(ended.body.message, "Product not found.");
-  assert.equal(db.cart_items.length, 1);
+test("members and non-members can add a live drop; nobody can add an ended or unpublished one", async () => {
+  for (const user of [MEMBER, OTHER]) {
+    assert.equal((await add(user, "d1", "dv1")).status, 200);
+    const ended = await add(user, "d2", "dv2");
+    assert.notEqual(ended.status, 200);
+    assert.equal(ended.body.message, "Product not found.");
+  }
+  assert.deepEqual(db.cart_items.map((i) => i.product_id), ["d1", "d1"]);
 });
 
 test("normal products are unaffected for members and non-members", async () => {
@@ -62,26 +57,27 @@ test("normal products are unaffected for members and non-members", async () => {
   assert.equal((await add(MEMBER, "p2", "v3")).status, 200);
 });
 
-test("membership expires: the drop leaves the bag on the next read, normal items stay", async () => {
-  await add(MEMBER, "d1", "dv1");
-  await add(MEMBER, "p1", "v1");
-  db.members.length = 0; // term ended
+test("the bag keeps a live drop for a non-member, and drops it once it ends", async () => {
+  await add(OTHER, "d1", "dv1");
+  await add(OTHER, "p1", "v1");
+  const live = await callController(cartController.getCart, { user: OTHER });
+  assert.ok(JSON.stringify(live.body).includes("Dragon Jacket"));
 
-  const res = await callController(cartController.getCart, { user: MEMBER });
+  db.products.find((p) => p.id === "d1").drop_live = false;
+  const res = await callController(cartController.getCart, { user: OTHER });
   assert.equal(res.status, 200);
   const payload = JSON.stringify(res.body);
-  assert.ok(!payload.includes("Dragon Jacket"), "drop line not returned");
+  assert.ok(!payload.includes("Dragon Jacket"), "ended drop not returned");
   assert.ok(payload.includes("Oxford Shirt"), "normal line kept");
   assert.deepEqual(db.cart_items.map((i) => i.product_id), ["p1"]);
 });
 
-test("placing an order re-checks: expired member or ended drop is refused with DROP_UNAVAILABLE", async () => {
-  const items = [{ product_id: "d1" }, { product_id: "p1" }];
-  await dropService.assertCanOrder(pool, MEMBER.id, items); // member + live: fine
-
-  await assert.rejects(dropService.assertCanOrder(pool, OTHER.id, items), (e) => e.code === "DROP_UNAVAILABLE" && e.statusCode === 409);
-  await assert.rejects(dropService.assertCanOrder(pool, MEMBER.id, [{ product_id: "d2" }]), (e) => e.code === "DROP_UNAVAILABLE");
-  await dropService.assertCanOrder(pool, OTHER.id, [{ product_id: "p1" }]); // no drops: nothing to check
+test("placing an order re-checks: an ended drop is refused with DROP_UNAVAILABLE", async () => {
+  await dropService.assertCanOrder(pool, [{ product_id: "d1" }, { product_id: "p1" }]);
+  await assert.rejects(
+    dropService.assertCanOrder(pool, [{ product_id: "d2" }]),
+    (e) => e.code === "DROP_UNAVAILABLE" && e.statusCode === 409
+  );
 });
 
 test("drops get the member price like any other product", async () => {
@@ -95,45 +91,27 @@ test("drops get the member price like any other product", async () => {
   assert.equal(priced.unitPrices[1], 850);
 });
 
-test("member API: list and detail for members, 404 for non-members and for ended drops", async () => {
-  const list = await callController(dropController.listDrops, { user: MEMBER });
-  assert.equal(list.status, 200);
-  assert.deepEqual(list.body.drops.map((d) => d.id), ["d1"]);
-
-  const detail = await callController(dropController.getDrop, { user: MEMBER, params: { slug: "dragon-drop-aa" } });
-  assert.equal(detail.status, 200);
-  assert.equal(detail.body.product.id, "d1");
-
-  for (const [user, slug] of [[OTHER, "dragon-drop-aa"], [MEMBER, "old-drop-bb"], [MEMBER, "nope"]]) {
-    const res = await callController(dropController.getDrop, { user, params: { slug } });
-    assert.equal(res.status, 404);
-    assert.equal(res.body.code, "NOT_FOUND");
-    assert.ok(!JSON.stringify(res.body).includes("Dragon"));
-  }
-  const notMember = await callController(dropController.listDrops, { user: OTHER });
-  assert.equal(notMember.status, 404);
-});
-
-test("HTTP: a guest without any session gets 404 (not 401), never drop data", async () => {
+test("HTTP: a guest, or an expired session, reads live drops; ended and unknown drops are 404", async () => {
   const app = express();
   app.use("/api/drops", require("../routes/drop.routes"));
   const server = http.createServer(app);
   await new Promise((r) => server.listen(0, r));
   try {
-    const base = `http://127.0.0.1:${server.address().port}`;
-    for (const url of ["/api/drops", "/api/drops/dragon-drop-aa"]) {
-      const res = await fetch(base + url);
-      assert.equal(res.status, 404, url);
-      assert.equal(res.headers.get("cache-control"), "no-store");
-      const body = await res.json();
-      assert.equal(body.code, "NOT_FOUND");
+    const base = `http://127.0.0.1:${server.address().port}/api/drops`;
+    for (const headers of [{}, { Authorization: "Bearer not-a-jwt" }]) {
+      const list = await fetch(base, { headers });
+      assert.equal(list.status, 200);
+      assert.equal(list.headers.get("cache-control"), "no-store");
+      assert.deepEqual((await list.json()).drops.map((d) => d.id), ["d1"]);
+      const detail = await fetch(`${base}/dragon-drop-aa`, { headers });
+      assert.equal(detail.status, 200);
+      assert.equal((await detail.json()).product.id, "d1");
     }
-    // The storefront's cookie-mode placeholder is not a session either.
-    const placeholder = await fetch(base + "/api/drops", { headers: { Authorization: "Bearer cookie-session" } });
-    assert.equal(placeholder.status, 404);
-    // A bad token is a normal 401 (lets the storefront refresh an expired session).
-    const bad = await fetch(base + "/api/drops", { headers: { Authorization: "Bearer not-a-jwt" } });
-    assert.equal(bad.status, 401);
+    for (const slug of ["old-drop-bb", "nope"]) {
+      const res = await fetch(`${base}/${slug}`);
+      assert.equal(res.status, 404);
+      assert.equal((await res.json()).code, "NOT_FOUND");
+    }
   } finally {
     server.close();
   }

@@ -734,8 +734,7 @@ const getPreviewPricing = async (productIds) => {
   if (!plan) return { plan: null, prices: {} };
 
   const where = ids ? `WHERE id IN (${ids.map(() => "?").join(",")})` : "";
-  const dropFilter = `${where ? " AND" : "WHERE"} is_member_drop = 0`;
-  const [products] = await pool.execute(`SELECT id, price, mrp FROM products ${where}${dropFilter} LIMIT 500`, ids || []);
+  const [products] = await pool.execute(`SELECT id, price, mrp FROM products ${where} LIMIT 500`, ids || []);
   const [settings, rules] = await Promise.all([
     getSettings(pool),
     loadRules(pool, plan.id, products.map((p) => p.id)),

@@ -14,7 +14,7 @@ const fail = (res, error, label) => {
 };
 
 const handler = (label, work) => async (req, res) => {
-  // Drop data is personal to the member: never stored by a browser or CDN.
+  // Stock and live status change at any time: never stored by a browser or CDN.
   res.setHeader("Cache-Control", "no-store");
   try {
     return await work(req, res);
@@ -25,14 +25,14 @@ const handler = (label, work) => async (req, res) => {
 
 const body = (req) => (req.body && typeof req.body === "object" ? req.body : {});
 
-// ---- members ----
+// ---- shop (public) ----
 const listDrops = handler("List drops error", async (req, res) => {
-  const drops = await dropService.listForMember(req.user.id);
+  const drops = await dropService.listLive();
   return res.status(200).json({ success: true, drops });
 });
 
 const getDrop = handler("Get drop error", async (req, res) => {
-  const product = await dropService.getForMember(req.user.id, req.params.slug);
+  const product = await dropService.getLive(req.params.slug);
   return res.status(200).json({ success: true, product });
 });
 
