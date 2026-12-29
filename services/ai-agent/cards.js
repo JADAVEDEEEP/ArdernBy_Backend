@@ -44,4 +44,20 @@ const salesCard = (data, alerts) => {
   };
 };
 
-module.exports = { productsCard, ordersCard, salesCard, photoOf };
+// People write phone numbers and email addresses into reviews; those never go on a card.
+const withoutContacts = (v) => text(v).replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "(email hidden)").replace(/(?!\d{4}-\d\d-\d\d(?!\d))\+?\d[\d\s-]{8,}\d/g, "(number hidden)");
+
+// Coupons, banners, reviews and so on: a title, a status and a few lines each. `own` marks the shop's
+// own details (the store's support email), which may be shown to its owner.
+const listCard = (title, rows, total = rows.length, numbered = rows.length > 1) =>
+  rows.length
+    ? {
+        type: "list", title, total, numbered,
+        rows: rows.map((r) => ({
+          title: text(r.title), status: text(r.status), tone: r.tone || "neutral", image: url(r.image), wide: Boolean(r.wide),
+          lines: list(r.lines).filter(Boolean).map((l) => (r.own ? text(l) : withoutContacts(l)).slice(0, 300)),
+        })),
+      }
+    : null;
+
+module.exports = { productsCard, ordersCard, salesCard, listCard, photoOf, withoutContacts };

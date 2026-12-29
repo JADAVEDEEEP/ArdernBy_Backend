@@ -101,12 +101,15 @@ test("danger actions cannot be approved by voice, by decision or by saying haan"
     const a = open();
     const { pending } = await a.ask(line, { via: "voice" });
     assert.equal(pending.actions[0].danger, true);
-    const before = agent.getState(a.user).log.length;
     assert.throws(() => agent.decide(a.user, { id: pending.id, approve: true, via: "voice" }, a.ctx), (e) => e.statusCode === 403);
-    assert.throws(() => agent.sendMessage(a.user, "haan", a.ctx, { via: "voice" }), (e) => e.statusCode === 403);
+    for (const said of ["haan", "haan ji kar do", "confirm", "confirm delete", "confirm cancel", "confirm delete red tee", "confirm cancel 9 9 9 9", "delete karo", "hmm", ...(/^order/.test(line) ? ["cancel karo"] : [])]) {
+      const still = await a.ask(said, { via: "voice" });
+      assert.equal(still.pending?.id, pending.id, `${line} > ${said}`);
+    }
+    await a.ask("haan");
     const still = agent.getState(a.user);
     assert.equal(still.pending.id, pending.id, "the card stays open for the button");
-    assert.equal(still.log.length, before);
+    assert.match(still.log.at(-1).text, /confirm (delete Black Hoodie|cancel D 7 A B)/);
     assert.equal(a.writes.length, 0);
     agent.decide(a.user, { id: pending.id, approve: true }, a.ctx);
     await a.settle();

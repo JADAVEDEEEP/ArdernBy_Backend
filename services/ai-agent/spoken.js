@@ -2,6 +2,8 @@
 // "haan ji kar do", "number two". Turned into what the rest of the agent already reads.
 // Anything unclear stays unclear (two numbers stay two numbers), so the agent asks instead of guessing.
 
+const { closeTo } = require("./words");
+
 const HINDI = [
   "", "ek", "do", "teen tin", "chaar char", "paanch panch", "chhah chhe che chah chhay cheh", "saat", "aath aat", "nau",
   "das dus", "gyarah gyara gyaarah", "barah bara baarah", "terah", "chaudah chauda choudah chawdah", "pandrah pandra pandhrah", "solah sola", "satrah satra sattrah", "atharah athara atthara attharah", "unnis unnees unees",
@@ -207,7 +209,72 @@ const choiceNumber = (text) => {
   return value > 0 ? value : null;
 };
 
-/** Everything at once, for a whole command. */
-const heard = (text) => spokenNumbers(spokenSizes(text));
+// ---- spelled codes ("k v 4 7 double 2", "b for bombay") ----------------------------------------------
 
-module.exports = { heard, spokenNumbers, spokenSizes, sizeKey, answerWord, choiceNumber };
+const LETTERS = { be: "b", bee: "b", see: "c", sea: "c", si: "c", dee: "d", ef: "f", jee: "g", ji: "g", jay: "j", kay: "k", el: "l", em: "m", en: "n", oh: "o", pee: "p", pi: "p", queue: "q", cue: "q", are: "r", ess: "s", tea: "t", tee: "t", you: "u", vee: "v", ex: "x", why: "y", zed: "z", zee: "z", ay: "a", eye: "i" };
+/** Every run of spelled letters and digits in a sentence, joined. */
+const spelledCodes = (text, { only = false } = {}) => { // only: the whole sentence is a code, so "do" is 2
+  const words = split(String(text).replace(/(\w)-(?=\w)/g, "$1 "));
+  const plain = (w) => {
+    if (/^[a-z]$/.test(w) || /^(?=.*\d)[a-z0-9]+$/.test(w)) return w;
+    const n = WORDS.get(w);
+    return n && (only || !EVERYDAY.has(w)) ? String(n.value) : null;
+  };
+  // "saat ek do ko": 7 1 2. "4712 pack kar do" and "... do" at the very end is the verb.
+  const isCounted = (i) => {
+    let j = i + 1;
+    while (/^(ek|do|one)$/.test(words[j] || "")) j += 1;
+    return words[j] !== undefined && (plain(words[j]) !== null || (run.length >= 2 && /^(ko|ka|ki|ke|kholo|cancel)$/.test(words[j])));
+  };
+  const runs = [];
+  let run = "";
+  const end = () => { if (run) runs.push(run.toUpperCase()); run = ""; };
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i];
+    const next = words[i + 1];
+    if (/^(double|triple)$/.test(w) && next && plain(next)?.length === 1) { run += plain(next).repeat(w === "double" ? 2 : 3); i += 1; continue; }
+    let c = plain(w);
+    if (c === null && run && LETTERS[w]) c = LETTERS[w];
+    if (c === null && (w === "one" || w === "do" || w === "ek") && run && isCounted(i)) c = String(WORDS.get(w).value);
+    if (c === null) { if (!/^(dash|hyphen)$/.test(w)) end(); continue; }
+    run += c;
+    // "b for bombay"
+    if (/^[a-z]$/.test(w) && next === "for" && words[i + 2]?.startsWith(w)) i += 2;
+  }
+  end();
+  return runs;
+};
+
+// ---- deleting and cancelling ------------------------------------------------------------------------
+
+const GARMENT = setOf("the a an and aur oversized oversize regular relaxed slim fit t shirt tshirt tee shirts polo trousers trouser pants hoodie jacket premium limited edition banner drop category coupon");
+const CONFIRM = /^(?:haan |han |ha |yes |ok )?(?:confirm|conform|confirmed|kanfarm|konfirm)\s+(delete|dilit|delet|cancel|cancle|cancal)\s+(.+)$/;
+/**
+ * Did the owner say exactly what must be said for this one change? `need` is { verb: "delete", name } or
+ * { verb: "cancel", code }. A plain "haan", another product's name or half a code is never enough.
+ */
+const confirmsDanger = (text, need) => {
+  const hit = split(text).join(" ").match(CONFIRM);
+  if (!hit || !need) return false;
+  if ((hit[1][0] === "d" ? "delete" : "cancel") !== need.verb) return false;
+  const rest = hit[2].replace(/\s+(karo|kar do|kardo|please|ji)$/, "");
+  if (need.code) {
+    const code = need.code.toLowerCase();
+    return [...spelledCodes(rest, { only: true }), rest.replace(/[^a-z0-9]/g, "").toUpperCase(), split(spokenNumbers(`number ${rest}`)).slice(1).join("").toUpperCase()].some((c) => c.toLowerCase() === code || (c.length > code.length && c.toLowerCase().endsWith(code)));
+  }
+  const name = split(need.name);
+  const said = split(rest);
+  if (said.join("") === name.join("") || split(heard(rest)).join("") === name.join("")) return true;
+  const own = name.filter((w) => !GARMENT.has(w));
+  const must = own.length ? own : name;
+  return said.every((w) => GARMENT.has(w) || name.some((n) => closeTo(w, n))) && must.every((n) => said.some((w) => closeTo(w, n)));
+};
+
+/** "pandrah din", "do hafte", "das percent": one number word right before its unit. */
+const UNITS = /\b([a-z]+) (?=(?:din|days?|hafte|hafta|mahine|mahina|percent|pratishat|takka|star|january|february|march|april|may|june|july|august|september|october|november|december)\b)/gi;
+const withUnits = (text) => text.replace(UNITS, (all, w) => (WORDS.has(w.toLowerCase()) ? `${WORDS.get(w.toLowerCase()).value} ` : all));
+
+/** Everything at once, for a whole command. */
+const heard = (text) => withUnits(spokenNumbers(spokenSizes(text)));
+
+module.exports = { heard, split, spelledCodes, confirmsDanger, spokenNumbers, spokenSizes, sizeKey, answerWord, choiceNumber };

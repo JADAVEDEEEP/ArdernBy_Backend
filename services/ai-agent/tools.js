@@ -14,7 +14,8 @@
 const { canTransition } = require("../../utils/order-state");
 const reasons = require("../../utils/reasons");
 const { closeTo } = require("./words");
-const { productsCard, ordersCard, salesCard, photoOf } = require("./cards");
+const { productsCard, ordersCard, salesCard, listCard, photoOf, withoutContacts } = require("./cards");
+const shopTools = require("./shop-tools");
 
 const enc = encodeURIComponent;
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -46,13 +47,17 @@ const allProducts = async (api) => {
 // Saving sends the whole product back, so it is always read fresh, never from the public page cache.
 const getProduct = async (api, slug) => (await api.get(`/api/products/${enc(slug)}?fresh=${Date.now()}`)).product;
 
+const endsLike = (number, end) => flat(end).length >= 4 && flat(number).endsWith(flat(end));
 const getOrder = async (api, number) => {
   const wanted = String(number || "").replace(/^#/, "");
-  const order = list((await api.get("/api/orders/admin/all")).orders).find(
-    (o) => same(o.order_number ?? o.orderNumber, wanted) || same(o.id, wanted)
-  );
-  if (!order) throw bad(`Order ${number} was not found.`);
-  return order;
+  const orders = list((await api.get("/api/orders/admin/all")).orders);
+  const order = orders.find((o) => same(o.order_number ?? o.orderNumber, wanted) || same(o.id, wanted));
+  if (order) return order;
+  // Spoken: the last 4 characters (or more) of the number are enough, if only one order has them.
+  const hits = orders.filter((o) => endsLike(o.order_number ?? o.orderNumber, wanted));
+  if (hits.length > 1) throw bad(`${hits.length} orders end with ${wanted}. Say more of the number.`);
+  if (!hits.length) throw bad(`Order ${number} was not found.`);
+  return hits[0];
 };
 const getById = async (api, path, key, id, label) => {
   const row = list((await api.get(path))[key]).find((r) => same(r.id, id));
@@ -121,6 +126,13 @@ const productBody = (product, changes) => {
 const cleanChanges = async (api, product, input) => {
   const changes = {};
   for (const key of Object.keys(EDITABLE)) if (input[key] !== undefined) changes[key] = input[key];
+  if (input.add_tags || input.remove_tags) {
+    const now = String(product.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
+    const gone = list(input.remove_tags).map((t) => t.toLowerCase());
+    const next = [...now.filter((t) => !gone.includes(t.toLowerCase())), ...list(input.add_tags).filter((t) => !now.some((n) => same(n, t)))];
+    if (next.length === now.length && next.every((t, i) => t === now[i])) throw bad(list(input.add_tags).length ? "The product already has that tag." : `The product has no such tag. It has: ${now.join(", ") || "none"}.`);
+    changes.tags = next.join(", ");
+  }
   if (!Object.keys(changes).length) throw bad("Nothing to change was given.");
   for (const key of MONEY) {
     if (changes[key] !== undefined && !(Number(changes[key]) > 0)) throw bad(`${EDITABLE[key]} must be more than 0.`);
@@ -145,8 +157,9 @@ const cleanChanges = async (api, product, input) => {
   return changes;
 };
 const getCategory = async (api, slug) => {
-  const row = list((await api.get("/api/categories")).categories).find((c) => same(c.slug, slug));
-  if (!row) throw bad(`Category ${slug} was not found.`);
+  const all = list((await api.get("/api/categories")).categories);
+  const row = all.find((c) => same(c.slug, slug)) || all.find((c) => flat(c.name) === flat(slug) || flat(c.slug) === flat(slug)) || all.find((c) => closeTo(flat(slug), flat(c.name)));
+  if (!row) throw bad(`Category ${slug} was not found. There are: ${all.map((c) => c.name).join(", ") || "none"}.`);
   return row;
 };
 
@@ -190,6 +203,15 @@ const couponBody = (current, input) => {
 };
 const couponText = (c) => (c.discount_type === "percentage" ? `${Number(c.discount_value)}% off` : `${rupees(c.discount_value)} off`);
 
+const COUPON_LABELS = {
+  description: "Description", discount_type: "Discount type", discount_value: "Discount", min_order: "Minimum order", max_discount: "Maximum discount",
+  expiry: "Last day", usage_limit: "Total uses", per_user_limit: "Uses per customer", active: "Status",
+};
+const couponValue = (key, v) => {
+  if (key === "active") return Number(v) ? "On" : "Off";
+  if (v === undefined || v === null || v === "") return "-";
+  return key === "expiry" ? String(v).slice(0, 10) : key === "min_order" || key === "max_discount" ? rupees(v) : String(v);
+};
 const COUPON_FIELDS = {
   description: S("Short text customers see"),
   discount_type: S("percentage or flat", { enum: ["percentage", "flat"] }),
@@ -207,6 +229,8 @@ const PRODUCT_FIELDS = {
   coverage: S("Coverage"), description: S("Description"), fabric_details: S("Fabric details"), wash_care: S("Wash care"),
   tags: S("Comma separated tags"), best_seller: B("Best seller"), new_arrival: B("New arrival"),
   trending: B("Trending"), limited_edition: B("Limited edition"),
+  add_tags: { type: "array", items: { type: "string" }, description: "Tags to add, the others stay" },
+  remove_tags: { type: "array", items: { type: "string" }, description: "Tags to remove, the others stay" },
 };
 const show = (key, value) => (MONEY.has(key) ? rupees(value) : FLAGS.has(key) ? (Number(value) ? "Yes" : "No") : String(value ?? "-").slice(0, 160));
 
@@ -229,7 +253,7 @@ const TOOLS = [
   {
     name: "list_orders", risk: "read",
     description: "Orders, newest first. Filter by status, payment status, date or text.",
-    input_schema: schema({ status: S("Order status"), payment_status: S("Payment status"), since: S("Placed on or after, YYYY-MM-DD"), until: S("Placed on or before, YYYY-MM-DD"), search: S("Order number or customer name"), limit: N("Default 20, max 50") }),
+    input_schema: schema({ status: S("Order status"), payment_status: S("Payment status"), since: S("Placed on or after, YYYY-MM-DD"), until: S("Placed on or before, YYYY-MM-DD"), search: S("Order number, its last 4 characters, or customer name"), payment: S("cod or online"), limit: N("Default 20, max 50") }),
     run: async (api, i, ctx) => {
       const since = i.since ? new Date(`${i.since}T00:00:00+05:30`).getTime() : null;
       const until = i.until ? new Date(`${i.until}T23:59:59.999+05:30`).getTime() : null;
@@ -239,7 +263,8 @@ const TOOLS = [
           (!i.payment_status || same(o.payment_status, i.payment_status)) &&
           (!since || new Date(o.created_at).getTime() >= since) &&
           (!until || new Date(o.created_at).getTime() <= until) &&
-          (!i.search || `${o.order_number} ${o.shipping_name}`.toLowerCase().includes(String(i.search).toLowerCase()))
+          (!i.payment || (same(i.payment, "cod") ? /cod|cash/i : /online|razorpay|upi|card/i).test(String(o.payment_method))) &&
+          (!i.search || endsLike(o.order_number, i.search) || `${o.order_number} ${o.shipping_name}`.toLowerCase().includes(String(i.search).toLowerCase()))
       );
       const shown = rows.slice(0, cap(i.limit, 20, 50));
       ctx?.card?.(ordersCard(shown, rows.length));
@@ -257,8 +282,8 @@ const TOOLS = [
       );
       const shown = rows.slice(0, cap(i.limit, 20, 100));
       const card = productsCard(shown, rows.length);
-      // `choose` comes from the free brain when it may have to ask "Kaunsa product?".
-      ctx?.card?.(card && i.choose && (rows.length > 1 || !found.exact) ? { ...card, numbered: true } : card);
+      // Every card can be named by its number ("number 2 ka price ..."), so more than one is numbered.
+      ctx?.card?.(card && (rows.length > 1 || !found.exact) ? { ...card, numbered: true } : card);
       return { total: rows.length, exact: found.exact, products: shown.map(shortProduct) };
     },
   },
@@ -271,21 +296,77 @@ const TOOLS = [
       return { ...shortProduct(p), ...Object.fromEntries(Object.keys(EDITABLE).map((k) => [k, p[k]])) };
     },
   },
-  { name: "list_categories", risk: "read", description: "All categories.", input_schema: schema(), run: async (api) => (await api.get("/api/categories")).categories },
-  { name: "list_coupons", risk: "read", description: "All coupons.", input_schema: schema(), run: async (api) => (await api.get("/api/coupons")).coupons },
-  { name: "list_banners", risk: "read", description: "Homepage banners.", input_schema: schema(), run: async (api) => (await api.get("/api/admin/banners")).banners },
-  { name: "list_drops", risk: "read", description: "Featured Drops.", input_schema: schema(), run: async (api) => (await api.get("/api/admin/drops")).drops },
+  {
+    name: "list_categories", risk: "read", description: "All categories.", input_schema: schema(),
+    run: async (api, i, ctx) => {
+      const rows = list((await api.get("/api/categories")).categories);
+      ctx?.card?.(listCard("Categories", rows.map((c) => ({ title: c.name, lines: [c.description] }))));
+      return rows;
+    },
+  },
+  {
+    name: "list_coupons", risk: "read", description: "All coupons.", input_schema: schema(),
+    run: async (api, i, ctx) => {
+      const rows = list((await api.get("/api/coupons")).coupons);
+      ctx?.card?.(listCard("Coupons", rows.map((c) => {
+        const over = new Date(c.expiry).getTime() < Date.now();
+        return {
+          title: c.code, status: over ? "Expired" : Number(c.active) ? "On" : "Off", tone: over ? "error" : Number(c.active) ? "success" : "neutral",
+          lines: [`${couponText(c)}${Number(c.min_order) ? `, minimum order ${rupees(c.min_order)}` : ""}`, `Until ${String(c.expiry).slice(0, 10)}`],
+        };
+      })));
+      return rows;
+    },
+  },
+  {
+    name: "list_banners", risk: "read", description: "Homepage banners.", input_schema: schema(),
+    run: async (api, i, ctx) => {
+      const rows = list((await api.get("/api/admin/banners")).banners);
+      ctx?.card?.(listCard("Banners", rows.map((b) => ({ title: b.name || b.title || "Banner", image: b.imageUrl, wide: true, status: b.active ? "On" : "Off", tone: b.active ? "success" : "neutral", lines: [b.linkUrl && `Opens ${b.linkUrl}`, b.endAt && `Until ${String(b.endAt).slice(0, 10)}`] }))));
+      return rows;
+    },
+  },
+  {
+    name: "list_drops", risk: "read", description: "Featured Drops.", input_schema: schema(),
+    run: async (api, i, ctx) => {
+      const rows = list((await api.get("/api/admin/drops")).drops);
+      const tone = { live: "success", draft: "warning", ended: "neutral" };
+      ctx?.card?.(listCard("Featured Drops", rows.map((d) => ({ title: d.drop_title || d.name, image: photoOf(d), status: d.drop_status, tone: tone[d.drop_status], lines: [rupees(d.price), list(d.variants).map((v) => `${v.size} ${v.inventory}`).join(", ")] }))));
+      return rows.map((d) => ({ id: d.id, title: d.drop_title || d.name, name: d.name, status: d.drop_status, price: Number(d.price), mrp: Number(d.mrp), sizes: shortProduct(d).sizes }));
+    },
+  },
   {
     name: "list_reviews", risk: "read", description: "Customer reviews.",
-    input_schema: schema({ rating: N("1 to 5"), search: S("Text") }),
-    run: (api, i) => api.get(`/api/admin/reviews?${new URLSearchParams({ limit: "30", ...(i.rating ? { rating: String(i.rating) } : {}), ...(i.search ? { search: i.search } : {}) })}`),
+    input_schema: schema({ rating: N("1 to 5"), search: S("Text"), status: S("visible or hidden", { enum: ["visible", "hidden"] }) }),
+    run: async (api, i, ctx) => {
+      const data = await api.get(`/api/admin/reviews?${new URLSearchParams({ limit: "30", ...(i.rating ? { rating: String(i.rating) } : {}), ...(i.search ? { search: i.search } : {}), ...(i.status ? { status: i.status } : {}) })}`);
+      ctx?.card?.(listCard("Reviews", list(data.reviews).map((r) => ({ title: `${r.rating} of 5, ${r.productName || "product"}`, status: r.hidden ? "Hidden" : "Visible", tone: r.hidden ? "neutral" : "success", lines: [r.title, r.comment] })), data.pagination?.total));
+      return data;
+    },
   },
   {
     name: "list_returns", risk: "read", description: "Return requests.",
     input_schema: schema({ status: S("Return status, e.g. Requested") }),
-    run: (api, i) => api.get(`/api/admin/returns?${new URLSearchParams({ limit: "30", ...(i.status ? { status: i.status } : {}) })}`),
+    run: async (api, i, ctx) => {
+      const data = await api.get(`/api/admin/returns?${new URLSearchParams({ limit: "30", ...(i.status ? { status: i.status } : {}) })}`);
+      const tone = { Requested: "warning", Rejected: "error", Refunded: "success", Completed: "success" };
+      ctx?.card?.(listCard("Returns", list(data.returns).map((r) => ({ title: `Order ${r.orderNumber || "-"}`, status: r.status, tone: tone[r.status] || "accent", lines: [r.reasonLabel, list(r.items).map((x) => `${x.name || x.productName || "Item"} x${x.quantity ?? 1}`).join(", ")] })), data.pagination?.total));
+      return data;
+    },
   },
-  { name: "get_settings", risk: "read", description: "Store settings.", input_schema: schema(), run: async (api) => (await api.get("/api/admin/settings")).data },
+  {
+    name: "get_settings", risk: "read", description: "Store settings.", input_schema: schema(),
+    run: async (api, i, ctx) => {
+      const { data } = await api.get("/api/admin/settings");
+      const now = data?.settings || {};
+      const shown = (v) => (typeof v === "boolean" ? (v ? "On" : "Off") : v === "" || v === undefined ? "Not set" : String(v));
+      ctx?.card?.(listCard("Store settings", [
+        { title: "Announcement bar", status: now.brand?.announcementEnabled ? "On" : "Off", tone: now.brand?.announcementEnabled ? "success" : "neutral", lines: [now.brand?.announcement] },
+        ...Object.entries(shopTools.SETTINGS).map(([section, keys]) => ({ title: { store: "Store", brand: "Brand", returns: "Returns", notifications: "Alerts" }[section], lines: Object.entries(keys).map(([k, label]) => `${label}: ${shown(now[section]?.[k])}`), own: true })),
+      ], undefined, false));
+      return data;
+    },
+  },
   {
     name: "test_site", risk: "read",
     description: "Tests the whole live shop: server, products, prices, photos, every page, login protection and the customer's bag. Takes about a minute. Report failed and skipped checks honestly.",
@@ -361,7 +442,7 @@ const TOOLS = [
     input_schema: schema({ slug: S("Product slug") }, ["slug"]),
     plan: async (api, i) => {
       const p = await getProduct(api, i.slug);
-      return { title: `Delete ${p.name}`, image: photoOf(p), note: "This cannot be undone.", danger: true, rows: [{ label: "Price", from: rupees(p.price) }, { label: "Stock", from: String(p.inventory) }] };
+      return { title: `Delete ${p.name}`, image: photoOf(p), note: "This cannot be undone.", danger: true, confirm: { verb: "delete", name: p.name }, rows: [{ label: "Price", from: rupees(p.price) }, { label: "Stock", from: String(p.inventory) }] };
     },
     run: async (api, i) => {
       const p = await getProduct(api, i.slug);
@@ -376,9 +457,9 @@ const TOOLS = [
       const o = await getOrder(api, i.order);
       const paid = same(o.payment_status, "paid");
       return {
-        title: `Cancel order ${o.order_number} (${o.shipping_name})`, danger: true,
+        title: `Cancel order ${o.order_number} (${o.shipping_name})`, danger: true, confirm: { verb: "cancel", code: String(o.order_number).replace(/[^A-Za-z0-9]/g, "").slice(-4).toUpperCase() },
         note: paid ? "This order is paid. Cancelling starts a real refund. It cannot be undone." : "This cannot be undone.",
-        rows: [{ label: "Total", from: rupees(o.total_amount) }, { label: "Payment", from: `${o.payment_method}, ${o.payment_status}` }, { label: "Reason", to: reasons.label(reasons.ADMIN_CANCEL_REASONS, i.reason) }],
+        rows: [{ label: "Total", from: rupees(o.total_amount) }, { label: "Payment", from: `${o.payment_method}, ${o.payment_status}` }, { label: "Reason", to: i.reason === "other" && i.note ? i.note : reasons.label(reasons.ADMIN_CANCEL_REASONS, i.reason) }],
       };
     },
     run: async (api, i) => {
@@ -401,7 +482,7 @@ const TOOLS = [
     input_schema: schema({ code: S("Coupon code"), ...COUPON_FIELDS }, ["code"]),
     plan: async (api, i) => {
       const c = await getCoupon(api, i.code);
-      const rows = Object.keys(COUPON_FIELDS).filter((k) => i[k] !== undefined).map((k) => ({ label: k.replace(/_/g, " "), from: String(c[k] ?? "-"), to: String(i[k]) }));
+      const rows = Object.keys(COUPON_FIELDS).filter((k) => i[k] !== undefined).map((k) => ({ label: COUPON_LABELS[k] || k, from: couponValue(k, c[k]), to: couponValue(k, i[k]) }));
       if (!rows.length) throw bad("Nothing to change was given.");
       return { title: `Change coupon ${c.code}`, rows };
     },
@@ -415,7 +496,7 @@ const TOOLS = [
     input_schema: schema({ code: S("Coupon code") }, ["code"]),
     plan: async (api, i) => {
       const c = await getCoupon(api, i.code);
-      return { title: `Delete coupon ${c.code}`, danger: true, note: "This cannot be undone.", rows: [{ label: "Discount", from: couponText(c) }] };
+      return { title: `Delete coupon ${c.code}`, danger: true, confirm: { verb: "delete", name: c.code }, note: "This cannot be undone.", rows: [{ label: "Discount", from: couponText(c) }] };
     },
     run: async (api, i) => {
       const c = await getCoupon(api, i.code);
@@ -461,7 +542,13 @@ const TOOLS = [
   {
     name: "moderate_review", risk: "confirm", description: "Hide or show a review. Only hide abuse, spam or private details, never a review just because it is negative.",
     input_schema: schema({ id: S("Review id"), action: S("Action", { enum: ["hide", "unhide"] }), reason: S("Reason") }, ["id", "action", "reason"]),
-    plan: async (api, i) => ({ title: `${i.action === "hide" ? "Hide" : "Show"} review`, rows: [{ label: "Review", from: String(i.id) }, { label: "Reason", to: i.reason }] }),
+    plan: async (api, i) => {
+      const r = list((await api.get("/api/admin/reviews?limit=50")).reviews).find((x) => same(x.id, i.id));
+      return {
+        title: `${i.action === "hide" ? "Hide" : "Show"} review`,
+        rows: [{ label: "Review", from: r ? `${r.rating} of 5: ${withoutContacts(r.comment || r.title).slice(0, 160)}` : String(i.id) }, ...(r ? [{ label: "Product", from: r.productName || "-" }] : []), { label: "Reason", to: i.reason }],
+      };
+    },
     run: async (api, i) => {
       await api.patch(`/api/admin/reviews/${enc(i.id)}/moderation`, { action: i.action, reason: i.reason });
       return { id: i.id, action: i.action };
@@ -470,7 +557,13 @@ const TOOLS = [
   {
     name: "decide_return", risk: "confirm", description: "Approve or reject a return request. The customer gets an email. It does not refund: that stays on the Returns page after inspection.",
     input_schema: schema({ id: S("Return id"), decision: S("Decision", { enum: ["approve", "reject"] }), reason: S("Reason shown to the customer") }, ["id", "decision", "reason"]),
-    plan: async (api, i) => ({ title: `${i.decision === "approve" ? "Approve" : "Reject"} return`, note: "The customer gets an email.", rows: [{ label: "Return", from: String(i.id) }, { label: "Reason", to: i.reason }] }),
+    plan: async (api, i) => {
+      const r = list((await api.get("/api/admin/returns?limit=50")).returns).find((x) => same(x.id, i.id));
+      return {
+        title: `${i.decision === "approve" ? "Approve" : "Reject"} return`, note: "The customer gets an email.",
+        rows: [{ label: "Return", from: r?.orderNumber ? `Order ${r.orderNumber}` : String(i.id) }, ...(r?.reasonLabel ? [{ label: "Customer's reason", from: r.reasonLabel }] : []), { label: "Reason", to: i.reason }],
+      };
+    },
     run: async (api, i) => {
       await api.patch(`/api/admin/returns/${enc(i.id)}/decision`, { decision: i.decision, reason: i.reason });
       return { id: i.id, decision: i.decision };
@@ -489,6 +582,8 @@ const TOOLS = [
     },
   },
 ];
+
+TOOLS.push(...shopTools({ enc, list, rupees, same, bad, S, N, B, schema, getProduct, getById, getCategory, productBody, variantsWith }));
 
 const byName = new Map(TOOLS.map((t) => [t.name, t]));
 const riskOf = (tool, input) => (typeof tool.risk === "function" ? tool.risk(input) : tool.risk);

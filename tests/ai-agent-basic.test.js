@@ -120,7 +120,7 @@ test("a short answer to the agent's question finishes the first command", async 
     for (const line of talk) state = await a.ask(line);
     assert.ok(state.pending, talk.join(" > "));
     assert.equal(a.writes.length, 0);
-    await a.ask("haan");
+    await a.ask(state.pending.actions[0].confirm || "haan");
     assert.ok(check(a.writes[0]), talk.join(" > "));
   }
 });

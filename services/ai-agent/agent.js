@@ -8,7 +8,8 @@
 const { randomUUID } = require("crypto");
 const { byName, riskOf, definitions } = require("./tools");
 const basicBrain = require("./basic-brain");
-const { answerWord } = require("./spoken");
+const { navigation } = require("./brain-rules");
+const { answerWord, confirmsDanger } = require("./spoken");
 const { describeError } = require("../../utils/safe-log");
 
 const API_URL = "https://api.anthropic.com/v1/messages";
@@ -66,6 +67,9 @@ const pushLog = (session, entry) => {
   return item;
 };
 
+// What has to be said before something is deleted or an order is cancelled.
+const phraseFor = (c) => (c.verb === "cancel" ? `confirm cancel ${c.code.split("").join(" ")}` : `confirm delete ${c.name}`);
+
 const publicState = (session) => ({
   configured: true,
   brain: hasAi() ? "ai" : "basic",
@@ -73,7 +77,7 @@ const publicState = (session) => ({
   auto: session.auto,
   log: session.log,
   pending: session.pending
-    ? { id: session.pending.id, actions: session.pending.actions.map(({ title, rows, note, danger, image }) => ({ title, rows, note: note || null, danger: Boolean(danger), image: image || null })) }
+    ? { id: session.pending.id, actions: session.pending.actions.map(({ title, rows, note, danger, image, confirm }) => ({ title, rows, note: note || null, danger: Boolean(danger), image: image || null, confirm: danger && confirm ? phraseFor(confirm) : null })) }
     : null,
 });
 
@@ -185,7 +189,7 @@ const loop = async (session, ctx) => {
     // An answer cut off in the middle of a tool call must not run half a change.
     if (calls.length && reply.stop_reason !== "tool_use") throw httpError("The AI answer was cut off, so nothing was changed. Try a smaller request.", 502);
     if (content.length) session.messages.push({ role: "assistant", content });
-    if (text) pushLog(session, { type: "agent", text });
+    if (text) pushLog(session, { type: "agent", text, ...(reply.open ? { open: reply.open } : {}) });
     if (!calls.length) {
       if (!text) pushLog(session, { type: "error", text: "The AI gave no answer. Try asking again." });
       return;
@@ -258,9 +262,15 @@ const closePending = (session, message) => {
   session.pending = null;
 };
 
-// A misheard word must never delete something or cancel an order: those need a real click.
+// A misheard word must never delete something or cancel an order: those need the button, or the full
+// sentence ("confirm delete Black Hoodie"), which only sendMessage checks.
 const refuseVoice = (pending, approve, via) => {
-  if (via === "voice" && approve === true && pending.actions.some((a) => a.danger)) throw httpError("Delete and cancel cannot be approved by voice. Press the button.", 403);
+  if (via === "voice" && approve === true && pending.actions.some((a) => a.danger)) throw httpError("Say the full confirm sentence, or press the button.", 403);
+};
+const keepCard = (session, message, text) => {
+  pushLog(session, { type: "you", text: message });
+  pushLog(session, { type: "agent", text });
+  return publicState(session);
 };
 
 const sendMessage = (userId, text, ctx, { via } = {}) => {
@@ -273,17 +283,26 @@ const sendMessage = (userId, text, ctx, { via } = {}) => {
   // Saying or typing "haan" or "nahi" works like pressing the button.
   if (session.pending) {
     const answer = answerWord(message);
-    if (answer) {
-      refuseVoice(session.pending, answer === "yes", via);
+    const risky = session.pending.actions.filter((a) => a.danger);
+    if (risky.length && !(answer === "no" && !(risky[0].confirm?.verb === "cancel" && /cancel/i.test(message)))) {
+      const [{ confirm }] = risky;
+      if (session.pending.actions.length === 1 && confirmsDanger(message, confirm)) {
+        pushLog(session, { type: "you", text: message });
+        return decide(userId, { id: session.pending.id, approve: true }, ctx);
+      }
+      if (session.pending.actions.length > 1) {
+        if (answer || /\bconfirm\b/i.test(message)) return keepCard(session, message, "Ek saath kai badlav hain, isliye **button** dabao, ya **nahi** bolo.");
+      } else if (answer || /^\W*(haan |han |ha |yes |ok )?(confirm|conform|delete|cancel)\b/i.test(message) || !basicBrain.isCommand(message)) {
+        return keepCard(session, message, `Kuch nahi kiya. Pakka karna ho to poora bolo: **${confirm ? phraseFor(confirm) : "button dabao"}**. Nahi karna to **nahi** bolo.`);
+      }
+    } else if (answer) {
       pushLog(session, { type: "you", text: message });
       return decide(userId, { id: session.pending.id, approve: answer === "yes", via }, ctx);
     }
     // Noise or half a sentence is not an answer: the card stays, nothing is done.
     const unclear = !basicBrain.isCommand(message) && (!hasAi() || (via === "voice" && message.split(/\s+/).length <= 3));
     if (unclear) {
-      pushLog(session, { type: "you", text: message });
-      pushLog(session, { type: "agent", text: "Samajh nahi aaya, isliye kuch nahi kiya. Card ke liye **haan** ya **nahi** bolo." });
-      return publicState(session);
+      return keepCard(session, message, "Samajh nahi aaya, isliye kuch nahi kiya. Card ke liye **haan** ya **nahi** bolo.");
     }
   }
 
@@ -295,6 +314,13 @@ const sendMessage = (userId, text, ctx, { via } = {}) => {
   session.messages = trim(session.messages);
   session.messages.push({ role: "user", content: message });
   pushLog(session, { type: "you", text: message });
+  // Opening a page, and what voice never does, is decided here so that it holds with the AI too.
+  const page = hasAi() ? navigation(message) : null;
+  if (page) {
+    session.messages.push({ role: "assistant", content: [{ type: "text", text: page.text }] });
+    pushLog(session, { type: "agent", text: page.text, open: page.open });
+    return publicState(session);
+  }
   start(session, ctx, async () => {});
   return publicState(session);
 };

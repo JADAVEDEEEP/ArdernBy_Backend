@@ -44,6 +44,12 @@ const GROUPS = {
   coupon: "coupan cupon kupon coupen promocode",
   coupons: "coupans cupons",
   nahi: "nahin nhi nai nahe",
+  badlo: "badalna badaldo badal badlna badaliye badalni badle",
+  kholo: "khol kholdo kholna open",
+  approve: "approved manzoor manjoor accept accepted aproov",
+  reject: "rejected namanzoor namanjoor",
+  hide: "chhupao chupao chhupa chupa chipao hidden",
+  unhide: "unhidden",
 };
 const ALIAS = new Map(Object.entries(GROUPS).flatMap(([to, from]) => from.split(" ").map((w) => [w, to])));
 const FUZZY = ["products", "orders", "order", "stock", "price", "coupon", "coupons", "banner", "banners", "review", "reviews", "category", "categories", "return", "returns", "delete", "cancel", "dikhao", "announcement", "packed", "shipped", "delivered", "confirmed", "website", "pending", "trending"];
