@@ -20,6 +20,7 @@ const HELP = `Mujhe aise bolo:
 • Aaj ke orders dikhao / Order 4 7 1 2 ko packed karo / Order 4 7 1 2 cancel karo
 • Black Hoodie dikhao / Black Hoodie ka price 1499 karo / size M ka stock 20 karo
 • Black Hoodie ka fabric badlo / size XXL add karo / Black Hoodie delete karo
+• Naya product add karo
 • Coupon banao / Coupon SAVE10 band karo
 • Banner 1 band karo / Drop 2 live karo / Category Jackets banao
 • Review 2 hide karo / Return 1 approve karo
@@ -149,7 +150,7 @@ const parse = (raw, product = "", from = {}) => {
     return /\b(products|stock|price|dikhao)\b/.test(t) ? everything() : reply(CONFUSED(raw));
   } });
 
-  if (/\b(new|naya|nayi|add|banao)\b/.test(typed) && changes && /\bproducts\b/.test(t)) return reply("Naya product abhi **Products** page se jodo, wahan photo bhi lagti hai.");
+  if (/\b(new|naya|nayi|add|banao)\b/.test(typed) && changes && /\bproducts\b/.test(t)) return reply("Naya product banane ke liye bolo: **Naya product add karo**.");
   if (!words.length && !product.slug) {
     if (!changes && (wantsPrice || wantsStock || /\b(products|dikhao)\b/.test(t))) return everything();
     return reply(wantsPrice || wantsStock || flag || DELETE.test(t) ? "Kaunsa product? Bas naam bolo." : CONFUSED(raw));
@@ -417,6 +418,7 @@ const think = async (messages) => {
     }
     return say(ANSWERS[call.name](data));
   }
+  if (call.name === "create_product") return say(`**Ho gaya.** ${data?.name || "Product"} ab shop par live hai.`);
   if (data?.kept_with_no_stock?.length) return say(`**Ho gaya.** Size ${data.kept_with_no_stock.join(", ")} ka order ho chuka hai, isliye hata nahi, uska stock 0 kar diya.`);
   return say("**Ho gaya.** Badlav save ho gaya hai.");
 };

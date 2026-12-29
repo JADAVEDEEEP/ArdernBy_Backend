@@ -157,6 +157,10 @@ adminRouter.post("/agent/message", agentLimiter, aiAgent.message);
 adminRouter.post("/agent/decision", agentLimiter, aiAgent.decision);
 adminRouter.post("/agent/auto", writeLimiter, aiAgent.auto);
 adminRouter.post("/agent/reset", writeLimiter, aiAgent.reset);
+// Photos of a product being made by voice wait in the admin's session until the product is confirmed.
+adminRouter.post("/agent/photos", writeLimiter, upload.array("images", 6), upload.verifyImageSignatures, aiAgent.addPhotos);
+adminRouter.get("/agent/photos/:id", aiAgent.photo);
+adminRouter.delete("/agent/photos/:id", writeLimiter, aiAgent.removePhoto);
 
 // The caller's own account security.
 adminRouter.get("/security", ops.getSecurity);

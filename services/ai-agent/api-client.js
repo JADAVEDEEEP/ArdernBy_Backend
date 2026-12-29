@@ -15,14 +15,15 @@ const createApi = ({ headers = {}, baseUrl, fetchImpl = fetch } = {}) => {
   const base = (baseUrl || `http://127.0.0.1:${Number(process.env.PORT) || 5000}`).replace(/\/+$/, "");
 
   const request = async (method, path, body, { anonymous = false } = {}) => {
+    const form = body instanceof FormData; // photos: fetch writes the content type itself
     const response = await fetchImpl(`${base}${path}`, {
       method,
       headers: {
         ...(anonymous ? {} : auth),
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
+        ...(body === undefined || form ? {} : { "content-type": "application/json" }),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(60_000),
+      body: body === undefined || form ? body : JSON.stringify(body),
+      signal: AbortSignal.timeout(form ? 180_000 : 60_000),
     });
     const data = await response.json().catch(() => ({}));
     return { ok: response.ok, status: response.status, data };

@@ -421,20 +421,50 @@ const TOOLS = [
   },
   {
     name: "create_product", risk: "confirm",
-    description: "Add a new product. It goes on sale at once and has no photo: tell the admin to add photos on the Products page.",
-    input_schema: schema({ ...PRODUCT_FIELDS, sizes: { type: "array", items: schema({ size: S("Size"), color: S("Colour"), stock: N("Stock") }, ["size", "color", "stock"]) } }, ["name", "price", "mrp", "category_slug", "sizes"]),
-    plan: async (api, i) => {
+    description: "Add a new product. It goes on sale at once and has no photo. If the admin wants photos, tell them to say \"Naya product add karo\" instead.",
+    input_schema: schema({ ...PRODUCT_FIELDS, sizes: { type: "array", items: schema({ size: S("Size"), color: S("Colour"), stock: N("Stock") }, ["size", "color", "stock"]) } }, ["name", "price", "mrp", "sizes"]),
+    // `extra.photos` are the pictures of the guided talk (new-product.js).
+    plan: async (api, i, extra) => {
       const changes = await cleanChanges(api, {}, i);
+      const sizes = list(i.sizes);
+      if (!sizes.length) throw bad("A product needs at least one size.");
+      if (sizes.some((v) => !Number.isInteger(Number(v.stock)) || Number(v.stock) < 0)) throw bad("Stock must be a whole number of 0 or more.");
+      const photos = list(extra?.photos).length;
+      const first = { price: rupees(changes.price), mrp: rupees(changes.mrp), category_label: changes.category_label || "None" };
       return {
-        title: `Add product ${i.name}`, note: "It goes live without a photo. Add photos on the Products page.",
-        rows: [...Object.keys(changes).filter((k) => EDITABLE[k]).map((k) => ({ label: EDITABLE[k], to: show(k, changes[k]) })), ...list(i.sizes).map((v) => ({ label: `${v.size} / ${v.color}`, to: String(v.stock) }))],
+        title: `Add product ${i.name}`, note: photos ? "It goes on sale at once." : "It goes on sale at once, without a photo.",
+        rows: [
+          { label: "Price", to: first.price }, { label: "MRP", to: first.mrp }, { label: "Total stock", to: String(sizes.reduce((n, v) => n + Number(v.stock), 0)) }, { label: "Category", to: first.category_label },
+          ...sizes.map((v) => ({ label: `${v.size} / ${v.color}`, to: String(v.stock) })),
+          ...Object.keys(changes).filter((k) => EDITABLE[k] && !["name", "price", "mrp", "best_price", "category_slug"].includes(k)).map((k) => ({ label: EDITABLE[k], to: show(k, changes[k]) })),
+          { label: "Photos", to: String(photos || "None") },
+        ],
       };
     },
-    run: async (api, i) => {
+    run: async (api, i, extra) => {
       const changes = await cleanChanges(api, {}, i);
-      const slug = `${slugify(i.name)}-${Date.now().toString(36).slice(-4)}`;
+      // A draft keeps one slug, so a second try after a lost connection can never make a second product.
+      const draft = extra?.draft;
+      const slug = draft?.slug || `${slugify(i.name)}-${Date.now().toString(36).slice(-4)}`;
+      if (draft) draft.slug = slug;
       const body = { ...productBody({}, { best_price: Number(i.price), ...changes }), id: slug, slug, rating: 0, review_count: 0, variants: list(i.sizes).map((v) => ({ size: v.size, color: v.color, inventory: Number(v.stock) })) };
-      return shortProduct((await api.post("/api/products", body)).product);
+      const photos = list(extra?.photos);
+      if (!photos.length) return shortProduct((await api.post("/api/products", body)).product);
+
+      // Photos go through the same upload as on the Products page, in the same request as the product.
+      const form = () => {
+        const data = new FormData();
+        for (const [k, v] of Object.entries(body)) if (v !== null && v !== undefined) data.append(k, k === "variants" ? JSON.stringify(v) : String(v));
+        photos.forEach((p) => data.append("images", new Blob([p.buffer], { type: p.type }), p.name));
+        return data;
+      };
+      if (draft?.tried) {
+        // The first try may have saved the product but not its photos or sizes: finish that one.
+        const half = (await api.request("GET", `/api/products/${enc(slug)}?fresh=${Date.now()}`)).data?.product;
+        if (half) return shortProduct((await api.put(`/api/products/${enc(half.id)}`, form())).product);
+      }
+      if (draft) draft.tried = true;
+      return shortProduct((await api.post("/api/products", form())).product);
     },
   },
   {

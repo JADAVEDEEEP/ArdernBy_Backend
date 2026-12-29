@@ -8,6 +8,7 @@
 const { randomUUID } = require("crypto");
 const { byName, riskOf, definitions } = require("./tools");
 const basicBrain = require("./basic-brain");
+const newProduct = require("./new-product");
 const { navigation } = require("./brain-rules");
 const { answerWord, confirmsDanger } = require("./spoken");
 const { describeError } = require("../../utils/safe-log");
@@ -53,7 +54,7 @@ const getSession = (userId, now = Date.now()) => {
   for (const [id, s] of sessions) if (s.status !== "working" && now - s.touched > SESSION_TTL_MS) sessions.delete(id);
   let session = sessions.get(userId);
   if (!session) {
-    session = { messages: [], log: [], status: "idle", pending: null, auto: false, touched: now, run: 0 };
+    session = { messages: [], log: [], status: "idle", pending: null, auto: false, draft: null, touched: now, run: 0 };
     sessions.set(userId, session);
   }
   session.touched = now;
@@ -76,6 +77,7 @@ const publicState = (session) => ({
   status: session.status,
   auto: session.auto,
   log: session.log,
+  draft: newProduct.view(session.draft),
   pending: session.pending
     ? { id: session.pending.id, actions: session.pending.actions.map(({ title, rows, note, danger, image, confirm }) => ({ title, rows, note: note || null, danger: Boolean(danger), image: image || null, confirm: danger && confirm ? phraseFor(confirm) : null })) }
     : null,
@@ -157,7 +159,9 @@ const execute = async (session, ctx, call, title) => {
   const tool = byName.get(call.name);
   const step = pushLog(session, { type: "step", text: title || LABELS[call.name] || call.name, status: "running" });
   try {
+    const making = call.name === "create_product" ? session.draft : null;
     const value = await tool.run(ctx.api, call.input || {}, {
+      ...(making ? { draft: making, photos: making.photos } : {}),
       // For the page only (see cards.js); `value` below is all the brain gets.
       card: (card) => card && attachCard(session, step, card),
       testSite: async () => {
@@ -169,6 +173,7 @@ const execute = async (session, ctx, call, title) => {
       },
     });
     step.status = "done";
+    if (making) session.draft = null;
     return toResult(call.id, withoutPrivate(value));
   } catch (error) {
     step.status = "failed";
@@ -228,13 +233,13 @@ const loop = async (session, ctx) => {
   pushLog(session, { type: "error", text: "This took too many steps, so I stopped. Ask for a smaller part." });
 };
 
-const start = (session, ctx, work) => {
+const start = (session, ctx, work, next = loop) => {
   session.status = "working";
   const run = (session.run += 1);
   const done = (async () => {
     try {
       await work();
-      await loop(session, ctx);
+      await next(session, ctx);
     } catch (error) {
       if (session.run !== run) return;
       if (!error.statusCode) console.error("AI agent failed:", describeError(error, { stack: true }));
@@ -273,12 +278,96 @@ const keepCard = (session, message, text) => {
   return publicState(session);
 };
 
+// ---- the guided "naya product" talk (new-product.js) -------------------------------------------------
+
+const DRAFT_KEPT = "Theek hai, abhi nahi banaya. Kya badalna hai? Jaise **price badlo**, ya **cancel** bolo.";
+const closeDraftCard = (session) => {
+  if (!session.pending) return;
+  closePending(session, "Not done: the owner is still changing the new product.");
+  session.messages.push({ role: "assistant", content: [{ type: "text", text: DRAFT_KEPT }] });
+};
+const draftTurn = (session, message, ctx, first = false) => {
+  pushLog(session, { type: "you", text: message });
+  closeDraftCard(session);
+  start(session, ctx, async () => {
+    const { draft } = session;
+    const result = await newProduct.turn(draft, message, ctx.api, { first });
+    if (result.cancelled) {
+      session.draft = null;
+      pushLog(session, { type: "agent", text: "Theek hai, product nahi banaya. Draft hata diya." });
+    } else if (result.summary) {
+      // The normal Yes / No card, for the normal tool. The chat gets a command of its own for it.
+      const call = { type: "tool_use", id: `new_${randomUUID()}`, name: "create_product", input: newProduct.toInput(draft) };
+      const plan = await byName.get(call.name).plan(ctx.api, call.input, { photos: draft.photos });
+      session.messages = trim(session.messages);
+      session.messages.push({ role: "user", content: "Naya product add karo" }, { role: "assistant", content: [call] });
+      session.pending = { id: randomUUID(), draft: true, actions: [{ call, ...plan }], results: new Map(), order: [call.id], createdAt: Date.now() };
+    } else pushLog(session, { type: "agent", text: result.text });
+  }, async () => {});
+  return publicState(session);
+};
+
+const MAX_PHOTOS = 6;
+const tellPhotos = (session) => {
+  const count = session.draft.photos.length;
+  pushLog(session, { type: "agent", text: count ? `${count} photo lagi hai. Aur lagao, ya **ho gaya** bolo.` : "Ab koi photo nahi hai. Box ko dabakar photo lagao." });
+};
+const addPhotos = (userId, files) => {
+  const session = getSession(userId);
+  if (!session.draft) throw httpError("Say “Naya product add karo” first.", 409);
+  if (session.status === "working") throw httpError("The agent is still working. Wait for it to finish.", 409);
+  if (!files?.length) throw httpError("Choose a photo first.");
+  if (session.draft.photos.length + files.length > MAX_PHOTOS) throw httpError(`A product can have ${MAX_PHOTOS} photos.`);
+  for (const f of files) session.draft.photos.push({ id: randomUUID(), buffer: f.buffer, type: f.mimetype, name: f.originalname });
+  session.draft.noPhoto = false;
+  // The card on screen says how many photos there are, so it has to be made again.
+  if (session.pending?.draft) {
+    closeDraftCard(session);
+    session.status = "idle";
+    Object.assign(session.draft, { step: "photos", photosDone: false });
+  }
+  tellPhotos(session);
+  return publicState(session);
+};
+const removePhoto = (userId, id) => {
+  const session = getSession(userId);
+  if (!session.draft || session.status !== "idle") throw httpError("Photos cannot be changed right now. Say “photo badlo”.", 409);
+  session.draft.photos = session.draft.photos.filter((p) => p.id !== id);
+  tellPhotos(session);
+  return publicState(session);
+};
+const getPhoto = (userId, id) => {
+  const photo = getSession(userId).draft?.photos.find((p) => p.id === id);
+  if (!photo) throw httpError("Photo was not found.", 404);
+  return photo;
+};
+
 const sendMessage = (userId, text, ctx, { via } = {}) => {
-  const message = typeof text === "string" ? text.trim() : "";
+  let message = typeof text === "string" ? text.trim() : "";
   if (!message) throw httpError("Write a message first.");
   if (message.length > MAX_MESSAGE) throw httpError(`Keep the message under ${MAX_MESSAGE} characters.`);
   const session = getSession(userId);
   if (session.status === "working") throw httpError("The agent is still working. Wait for it to finish.", 409);
+
+  if (session.draft && (!session.pending || session.pending.draft)) {
+    if (session.pending && answerWord(message) === "yes") {
+      pushLog(session, { type: "you", text: message });
+      return decide(userId, { id: session.pending.id, approve: true, via }, ctx);
+    }
+    if (newProduct.starts(message)) {
+      const { name } = session.draft.fields;
+      closeDraftCard(session);
+      session.status = "idle";
+      return keepCard(session, message, `${name ? `**${name}**` : "Ek product"} pehle se adhura hai, wahi chal raha hai. Uske sawal ka jawab bolo, ya hatane ke liye **cancel**.`);
+    }
+    if (!newProduct.isOther(session.draft, message)) return draftTurn(session, message, ctx);
+    if (session.pending) {
+      closeDraftCard(session);
+      session.draft.step = "summary";
+    }
+  }
+
+  message = newProduct.corrected(message);
 
   // Saying or typing "haan" or "nahi" works like pressing the button.
   if (session.pending) {
@@ -311,6 +400,10 @@ const sendMessage = (userId, text, ctx, { via } = {}) => {
     closePending(session, "Not done: the owner sent a new message instead of approving.");
     session.messages.push({ role: "assistant", content: [{ type: "text", text: "Okay, those changes were not made." }] });
   }
+  if (!session.draft && newProduct.starts(message)) {
+    session.draft = newProduct.create();
+    return draftTurn(session, message, ctx, true);
+  }
   session.messages = trim(session.messages);
   session.messages.push({ role: "user", content: message });
   pushLog(session, { type: "you", text: message });
@@ -334,6 +427,13 @@ const decide = (userId, { id, approve, via }, ctx) => {
   refuseVoice(pending, approve, via);
   const expired = Date.now() - pending.createdAt > APPROVAL_TTL_MS;
 
+  if ((!approve || expired) && pending.draft) {
+    pushLog(session, { type: "decision", text: expired ? "Too old, not done" : "No", approved: false });
+    closeDraftCard(session);
+    session.status = "idle";
+    pushLog(session, { type: "agent", text: DRAFT_KEPT });
+    return publicState(session);
+  }
   if (!approve || expired) {
     pushLog(session, { type: "decision", text: expired ? "Too old, not done" : "No", approved: false });
     closePending(session, expired ? "Not done: the approval expired after 10 minutes. Call the tool again if still wanted." : "The owner said No. Not done.");
@@ -359,10 +459,11 @@ const getState = (userId) => publicState(getSession(userId));
 const reset = (userId) => {
   const session = getSession(userId);
   if (session.status === "working") throw httpError("The agent is still working. Wait for it to finish.", 409);
-  const { auto } = session;
+  // A new chat forgets the talk, not a product that is half filled in.
+  const { auto, draft } = session;
   sessions.delete(userId);
-  getSession(userId).auto = auto;
+  Object.assign(getSession(userId), { auto, draft });
   return getState(userId);
 };
 
-module.exports = { sendMessage, decide, setAuto, getState, reset, _sessions: sessions, _usage: usageByDay };
+module.exports = { addPhotos, removePhoto, getPhoto, sendMessage, decide, setAuto, getState, reset, _sessions: sessions, _usage: usageByDay };

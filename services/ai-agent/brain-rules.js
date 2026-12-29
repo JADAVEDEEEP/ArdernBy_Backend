@@ -543,4 +543,4 @@ const navigation = (message) => {
   return { open: page[1], text: `${page[2]} page khol raha hoon.` };
 };
 
-module.exports = { idToken, idIn, oneOf, REMOVE, CHANGE, orderRule, couponRule, categoryRule, bannerRule, dropRule, reviewRule, returnRule, announcementRule, settingRule, productText, productSizes, navigation, sizesIn, dateIn, KINDS };
+module.exports = { trimmed, titled, sentence, idToken, idIn, oneOf, REMOVE, CHANGE, orderRule, couponRule, categoryRule, bannerRule, dropRule, reviewRule, returnRule, announcementRule, settingRule, productText, productSizes, navigation, sizesIn, dateIn, KINDS };

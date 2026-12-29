@@ -30,7 +30,20 @@ const handler = (work) => async (req, res) => {
   }
 };
 
+// The admin's own photos of an unfinished product. Never cached, never public.
+const photo = (req, res) => {
+  try {
+    const { buffer, type } = agent.getPhoto(req.user.id, String(req.params.id));
+    return res.set({ "content-type": type, "cache-control": "private, no-store", "x-content-type-options": "nosniff" }).send(buffer);
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({ success: false, message: error.statusCode ? error.message : "Something went wrong. Please try again." });
+  }
+};
+
 module.exports = {
+  photo,
+  addPhotos: handler((req) => agent.addPhotos(req.user.id, req.files)),
+  removePhoto: handler((req) => agent.removePhoto(req.user.id, String(req.params.id))),
   state: handler((req) => agent.getState(req.user.id)),
   message: handler((req) => agent.sendMessage(req.user.id, req.body?.message, context(req), { via: req.body?.via })),
   decision: handler((req) => agent.decide(req.user.id, { id: req.body?.id, approve: req.body?.approve, via: req.body?.via }, context(req))),
