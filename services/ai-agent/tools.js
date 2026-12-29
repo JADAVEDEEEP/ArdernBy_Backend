@@ -214,12 +214,12 @@ const TOOLS = [
   {
     name: "list_products", risk: "read",
     description: "Products with price and stock per size. Use max_stock to find low or sold-out items.",
-    input_schema: schema({ search: S("Name or tag"), category: S("Category slug"), max_stock: N("Only products having a size with this stock or less"), limit: N("Default 20, max 60") }),
+    input_schema: schema({ search: S("Name, tag or colour"), category: S("Category slug"), max_stock: N("Only products having a size with this stock or less"), limit: N("Default 20, max 60") }),
     run: async (api, i) => {
       const words = String(i.search || "").toLowerCase().split(/\s+/).filter(Boolean);
       const rows = (await allProducts(api)).filter(
         (p) =>
-          words.every((w) => `${p.name} ${p.tags || ""} ${p.slug}`.toLowerCase().includes(w)) &&
+          words.every((w) => `${p.name} ${p.tags || ""} ${p.slug} ${list(p.variants).map((v) => v.color).join(" ")}`.toLowerCase().includes(w)) &&
           (!i.category || same(p.category_slug, i.category)) &&
           (i.max_stock === undefined || list(p.variants).some((v) => Number(v.inventory) <= Number(i.max_stock)))
       );

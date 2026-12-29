@@ -1,0 +1,287 @@
+// The free brain: understands shop commands in Hinglish / English with plain rules. No AI, no key,
+// no cost, nothing leaves the server. Used whenever ANTHROPIC_API_KEY is not set.
+//
+// It answers in the same shape as the Claude API, so everything around it (tools, live before/after,
+// Yes / No card, Auto, site test) is exactly the same code. It never guesses: an unclear command
+// gets a question or an example back, not a change.
+
+const { randomUUID } = require("crypto");
+
+const say = (text) => ({ stop_reason: "end_turn", content: [{ type: "text", text }] });
+const use = (name, input = {}) => ({ stop_reason: "tool_use", content: [{ type: "tool_use", id: `cmd_${randomUUID()}`, name, input }] });
+const rupees = (v) => `₹${Number(v || 0).toLocaleString("en-IN")}`;
+const list = (v) => (Array.isArray(v) ? v : []);
+
+const HELP = `Mujhe aise bolo:
+• Pura site test karo
+• Aaj ke orders dikhao / Pending orders dikhao
+• Is hafte ki sale batao
+• Kaunsa stock khatam ho raha hai
+• Black Hoodie dikhao
+• Black Hoodie ka price 1499 karo
+• Black Hoodie size M ka stock 20 karo
+• Black Hoodie ko best seller karo
+• Order ORDER-NUMBER ko packed karo
+• Order ORDER-NUMBER cancel karo, out of stock
+• Coupon SAVE10 banao 10% 31-01-2027 tak
+• Coupon SAVE10 band karo
+• Banner dikhao / Banner 1 band karo
+• Announcement: Free delivery above 999
+• Returns dikhao / Reviews dikhao`;
+
+const OFF = /\b(off|band|bandh|hatao|hata|disable|remove|stop)\b/;
+const ON = /\b(on|chalu|shuru|chalao|enable|start|activate)\b/;
+const DELETE = /\b(delete|mita|mitao|uda|udao)\b/;
+const NOT = /\b(mat|nahi|nahin|nhi|dont|don't|do not|not)\b/;
+const RELATIVE = /%|\b(percent|kam|zyada|jyada|badha|badhao|badhana|ghata|ghatao|increase|decrease|reduce|less|more|half|aadha|double|plus|minus)\b/;
+const FLAGS = [[/\bbest\s*seller\b/, "best_seller", "best seller"], [/\bnew\s*arrival\b/, "new_arrival", "new arrival"], [/\btrending\b/, "trending", "trending"], [/\blimited(\s*edition)?\b/, "limited_edition", "limited edition"]];
+const STATUSES = [[/\bconfirm(ed)?\b/, "Confirmed"], [/\bpack(ed)?\b/, "Packed"], [/\b(ship|shipped|dispatch|dispatched)\b/, "Shipped"], [/\bdeliver(ed)?\b/, "Delivered"], [/\breturn(ed)?\b/, "Returned"]];
+const REASONS = [[/out of stock|stock (nahi|khatam)/, "out_of_stock"], [/fraud|fake/, "suspected_fraud"], [/address|pata/, "address_issue"], [/payment/, "payment_issue"], [/customer|grahak/, "customer_request"]];
+
+const SIZE = /(?:\bsize\s+)?\b(xxs|xs|s|m|l|xl|xxl|xxxl|[2-5]xl|free size)\b(?:\s+size)?/;
+const FILLER = new Set(
+  ("ka ki ke ko kaa se me mein main par pe aur and the a an of to for is it in on off mera meri mere apna wala wali wale karo kar kardo krdo kr do de dena dikhao dikha batao bata " +
+    "show me set change badlo badal update price rate daam mrp stock quantity qty size product products item kitna kitni kitne hai hain he h rupees rupaye rs inr banao please pls plz bhai now ab " +
+    "delete hatao hata band chalu best seller bestseller new arrival trending limited edition label tag details detail search dhundo wise colour color ho hona chahiye rakho rakh").split(" ")
+);
+
+const day = (offset = 0) => new Date(Date.now() + 5.5 * 3600e3 + offset * 864e5).toISOString().slice(0, 10);
+const period = (t) => {
+  if (/\b(kal|yesterday)\b/.test(t)) return { from: day(-1), to: day(-1), label: "Kal" };
+  if (/\b(hafte|hafta|week)\b/.test(t)) return { from: day(-6), to: day(), label: "Pichle 7 din" };
+  if (/\b(mahine|mahina|month)\b/.test(t)) return { from: day(-29), to: day(), label: "Pichle 30 din" };
+  if (/\b(aaj|aj|today)\b/.test(t)) return { from: day(), to: day(), label: "Aaj" };
+  return null;
+};
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const dateIn = (t) => {
+  let y, m, d;
+  let hit = t.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
+  if (hit) [, y, m, d] = hit.map(Number);
+  else if ((hit = t.match(/\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/))) [, d, m, y] = hit.map(Number);
+  else if ((hit = t.match(/\b(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{4})\b/))) {
+    [d, m, y] = [Number(hit[1]), MONTHS.indexOf(hit[2]) + 1, Number(hit[3])];
+  } else return null;
+  const date = new Date(Date.UTC(y, m - 1, d));
+  if (date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) return null;
+  return { iso: date.toISOString().slice(0, 10), text: hit[0] };
+};
+
+const numbers = (t) => [...t.replace(/(\d),(?=\d)/g, "$1").matchAll(/(?<![\w-])(?:₹|rs\.?\s*)?(\d+(?:\.\d+)?)(?![\w-])/g)].map((m) => Number(m[1]));
+const productWords = (t) =>
+  t.replace(/[₹,?!:"()]/g, " ").replace(/\.(\s|$)/g, " ").split(/\s+/).filter((w) => w && !FILLER.has(w) && !/^\d+(\.\d+)?$/.test(w));
+
+// Which kind of command is it? Returns { reply } to answer at once, { call } to run one tool, or
+// { find, then } to look something up first and decide with the live result.
+const parse = (raw) => {
+  const t = raw.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim();
+  const reply = (text) => ({ reply: text });
+  const call = (name, input) => ({ call: [name, input] });
+  const changes = /\b(karo|kar|kardo|krdo|kr|set|change|badlo|update|delete|hatao|band|cancel|banao|create|add)\b/.test(t);
+
+  if (/^(hi+|hello|hey|help|namaste|madad|kya kar sakte|kya karoge)\b/.test(t)) return reply(HELP);
+  if (changes && NOT.test(t)) return reply("Theek hai, maine kuch nahi badla.");
+
+  if (/\b(test|testing|jaanch)\b/.test(t)) return call("test_site");
+
+  // announcement keeps the owner's own capital letters
+  if (/\bannouncement\b/.test(t)) {
+    const text = raw.match(/announcement[^:]*:\s*(.+)$/is)?.[1]?.trim();
+    if (text) return call("set_announcement", { enabled: true, text });
+    if (OFF.test(t)) return call("set_announcement", { enabled: false });
+    if (ON.test(t)) return call("set_announcement", { enabled: true });
+    return reply("Aise likho: **Announcement: Free delivery above 999**, ya **Announcement band karo**.");
+  }
+
+  if (/\bcoupons?\b/.test(t)) {
+    const code = raw.match(/coupons?\s+(?:code\s+)?([A-Za-z0-9_-]{3,30})/i)?.[1];
+    const named = code && !/^(dikhao|dikha|list|batao|show|band|chalu|delete|banao|code|kitne|hatao|karo|sab|all|off)$/i.test(code) ? code.toUpperCase() : null;
+    const create = /\b(banao|bana|create|new|naya)\b/.test(t);
+    if (!named) return changes ? reply("Coupon ka code bhi likho. Jaise: **Coupon SAVE10 band karo**.") : call("list_coupons");
+    if (DELETE.test(t)) return call("delete_coupon", { code: named });
+    if (create) {
+      const when = dateIn(t);
+      const rest = (when ? t.replace(when.text, " ") : t).replace(named.toLowerCase(), " ");
+      const percent = rest.match(/(\d+(?:\.\d+)?)\s*(?:%|percent)/);
+      const min = rest.match(/\bmin(?:imum)?(?:\s*order)?\s*(?:₹|rs\.?)?\s*(\d+)/);
+      const max = rest.match(/\bmax(?:imum)?(?:\s*discount)?\s*(?:₹|rs\.?)?\s*(\d+)/);
+      const flat = percent ? null : numbers(rest.replace(min?.[0] || "\0", " ").replace(max?.[0] || "\0", " "));
+      if (!when || (!percent && flat.length !== 1)) return reply("Discount aur aakhri date dono likho. Jaise: **Coupon SAVE10 banao 10% 31-01-2027 tak min 999**.");
+      return call("create_coupon", {
+        code: named, discount_type: percent ? "percentage" : "flat", discount_value: percent ? Number(percent[1]) : flat[0], expiry: `${when.iso}T23:59:00`,
+        ...(min ? { min_order: Number(min[1]) } : {}), ...(max && percent ? { max_discount: Number(max[1]) } : {}),
+      });
+    }
+    if (OFF.test(t)) return call("update_coupon", { code: named, active: false });
+    if (ON.test(t)) return call("update_coupon", { code: named, active: true });
+    return changes ? reply("Coupon mein kya karna hai? **band karo**, **chalu karo** ya **delete karo** likho.") : call("list_coupons");
+  }
+
+  if (/\bbanners?\b/.test(t)) {
+    const on = ON.test(t), off = OFF.test(t);
+    if (!on && !off) return call("list_banners");
+    const [n] = numbers(t);
+    if (!n) return reply("Banner ka number likho. Pehle **Banner dikhao** bolo, phir **Banner 1 band karo**.");
+    return { find: ["list_banners", {}], then: (rows) => {
+      const banner = list(rows)[n - 1];
+      return banner ? call("set_banner", { id: banner.id, active: on && !off }) : reply(`Banner ${n} nahi mila. **Banner dikhao** se list dekho.`);
+    } };
+  }
+
+  if (/\b(categories|category)\b/.test(t)) {
+    const name = raw.match(/category\s+(.+?)\s+(?:banao|bana do|create|add)\b/i)?.[1];
+    if (name) return call("save_category", { name: name.trim() });
+    return changes && !/\bdikhao\b/.test(t) ? reply("Nayi category ke liye: **Category Jackets banao**. Baaki badlav Categories page par karo.") : call("list_categories");
+  }
+  if (/\breviews?\b/.test(t)) return changes ? reply("Review chhupane ke liye Admin ka **Reviews** page kholo.") : call("list_reviews");
+  if (/\brefunds?\b/.test(t)) return reply("Refund main nahi karta. Admin ka **Returns** ya **Orders** page kholo.");
+  if (/\breturns\b/.test(t) || (/\breturn\b/.test(t) && !/\border\b/.test(t))) return changes ? reply("Return approve ya reject karne ke liye Admin ka **Returns** page kholo.") : call("list_returns");
+
+  if (/\borders?\b/.test(t)) {
+    const number = raw.match(/#([A-Za-z0-9-]+)/)?.[1] || raw.match(/\b((?=[A-Za-z0-9-]*\d)[A-Za-z]+-?[A-Za-z0-9-]*\d[A-Za-z0-9-]*)\b/)?.[1] || raw.match(/\border\s+(?:no\.?\s*|number\s*)?(\d{3,})\b/i)?.[1];
+    const status = STATUSES.find(([re]) => re.test(t))?.[1];
+    if (number) {
+      if (/\bcancel\b/.test(t)) {
+        const reason = REASONS.find(([re]) => re.test(t))?.[1];
+        return reason ? call("cancel_order", { order: number, reason }) : reply(`Cancel ka reason bhi likho: **out of stock**, **customer ne bola**, **address problem**, **payment problem** ya **fraud**. Jaise: **Order ${number} cancel karo, out of stock**.`);
+      }
+      return status ? call("move_order", { order: number, status }) : call("list_orders", { search: number });
+    }
+    if (changes && !/\b(dikhao|dikha|batao|show|list)\b/.test(t)) return reply("Order number bhi likho. Jaise: **Order ORDER-NUMBER ko packed karo**.");
+    const when = period(t);
+    if (when?.label === "Kal") return call("list_orders", { since: when.from });
+    const wanted = /\bcancel/.test(t) ? "Cancelled" : /\b(pending|naye|new|processing|baaki)\b/.test(t) ? "Processing" : status;
+    return call("list_orders", { ...(when ? { since: when.from } : {}), ...(wanted ? { status: wanted } : {}) });
+  }
+
+  if (/\b(sale|sales|bikri|revenue|kamai|business|dhandha|overview|report|analytics)\b/.test(t)) {
+    const when = period(t) || { from: day(-29), to: day() };
+    return call("shop_overview", { from: when.from, to: when.to });
+  }
+
+  const size = t.match(SIZE)?.[1]?.toUpperCase();
+  const wantsStock = /\b(stock|quantity|qty|inventory)\b/.test(t);
+  if (wantsStock && !numbers(t).length && /\b(khatam|kam|low|khali|out|finish|kaunsa|konsa|kis)\b/.test(t)) return call("list_products", { max_stock: 3, limit: 30 });
+
+  // From here on it is about one product.
+  const flag = FLAGS.find(([re]) => re.test(t));
+  const wantsPrice = /\b(price|rate|daam|mrp)\b/.test(t);
+  const words = productWords(wantsStock && size ? t.replace(SIZE, " ") : t);
+  const one = (then) => ({ find: ["list_products", { search: words.join(" "), limit: 10 }], then: (data) => {
+    const rows = list(data?.products);
+    if (!rows.length) return reply(`"${words.join(" ")}" naam ka product nahi mila. Naam check karo, ya sirf ek shabd likho, jaise **hoodie dikhao**.`);
+    const exact = rows.filter((p) => String(p.name).toLowerCase() === words.join(" "));
+    // Colours are searched too, so prefer the one product whose own name has every word.
+    const named = rows.filter((p) => words.every((w) => String(p.name).toLowerCase().includes(w)));
+    const pick = rows.length === 1 ? rows[0] : exact.length === 1 ? exact[0] : named.length === 1 && data.total === rows.length ? named[0] : null;
+    return pick ? then(pick) : reply(`Kaunsa product? Pura naam likho:\n${rows.map((p) => `• ${p.name}`).join("\n")}`);
+  } });
+
+  if (/\bproducts?\b/.test(t) && !words.length && !changes) return call("list_products", { limit: 20 });
+  if (!words.length) return reply(wantsPrice || wantsStock || DELETE.test(t) ? "Product ka naam bhi likho. Jaise: **Black Hoodie ka price 1499 karo**." : HELP);
+
+  if (/\b(new|naya|add|banao)\b/.test(t) && /\bproduct\b/.test(t)) return reply("Naya product Admin ke **Products** page se jodo, wahan photo bhi lagti hai.");
+  if (DELETE.test(t) || (/\bhatao\b/.test(t) && !flag && !wantsStock && !wantsPrice)) return one((p) => call("delete_product", { slug: p.slug }));
+  if (flag) return one((p) => call("update_product", { slug: p.slug, [flag[1]]: !OFF.test(t) }));
+
+  if (wantsPrice) {
+    const all = numbers(t);
+    if (!all.length && !changes) return one((p) => reply(describeProduct(p)));
+    if (RELATIVE.test(t)) return reply("Naya price seedha rupaye mein likho. Jaise: **Black Hoodie ka price 1499 karo**.");
+    const after = (re) => Number(t.replace(/(\d),(?=\d)/g, "$1").match(re)?.[1]) || null;
+    const mrp = after(/\bmrp\s*(?:ko\s*|ka\s*)?(?:₹|rs\.?)?\s*(\d+)\b/);
+    const price = after(/\b(?:price|rate|daam)\s*(?:ko\s*|ka\s*)?(?:₹|rs\.?)?\s*(\d+)\b/);
+    if (mrp && price && all.length === 2) return one((p) => call("update_product", { slug: p.slug, price, mrp }));
+    if (all.length !== 1) return reply("Sirf ek naya price likho. Jaise: **Black Hoodie ka price 1499 karo**.");
+    const onlyMrp = /\bmrp\b/.test(t) && !/\b(price|rate|daam)\b/.test(t);
+    return one((p) => call("update_product", { slug: p.slug, [onlyMrp ? "mrp" : "price"]: all[0] }));
+  }
+
+  if (wantsStock) {
+    const all = numbers(t);
+    if (!all.length && !changes) return one((p) => reply(describeProduct(p)));
+    if (RELATIVE.test(t) || all.length !== 1) return reply("Kul stock ek number mein likho. Jaise: **Black Hoodie size M ka stock 20 karo**.");
+    return one((p) => {
+      const sizes = [...new Set(list(p.sizes).map((v) => v.size))];
+      if (!size && list(p.sizes).length > 1) return reply(`Kaunsa size? ${p.name} mein ye hain: ${sizes.join(", ")}. Jaise: **${p.name} size ${sizes[0]} ka stock ${all[0]} karo**.`);
+      const wanted = size || sizes[0];
+      const hits = list(p.sizes).filter((v) => String(v.size).toUpperCase() === String(wanted).toUpperCase());
+      // "red hoodie" is a name, not a choice of colour: look for the colour in what is left.
+      const rest = t.replace(String(p.name).toLowerCase(), " ");
+      const named = hits.filter((v) => rest.includes(String(v.color).toLowerCase()));
+      const chosen = hits.length > 1 && named.length === 1 ? named[0].color : undefined;
+      if (hits.length > 1 && !chosen) return reply(`Kaunsa colour? ${hits.map((v) => v.color).join(", ")}. Command mein colour bhi likho.`);
+      return call("set_stock", { slug: p.slug, sizes: [{ size: wanted, ...(chosen ? { color: chosen } : {}), stock: all[0] }] });
+    });
+  }
+
+  if (changes) return reply(`Ye samajh nahi aaya. ${HELP}`);
+  return { find: ["list_products", { search: words.join(" "), limit: 10 }], then: (data) => {
+    const rows = list(data?.products);
+    return reply(rows.length ? rows.map(describeProduct).join("\n\n") : `Ye samajh nahi aaya. ${HELP}`);
+  } };
+};
+
+const describeProduct = (p) =>
+  `**${p.name}**: ${rupees(p.price)} (MRP ${rupees(p.mrp)}), stock ${p.stock}\n${list(p.sizes).map((v) => `${v.size} / ${v.color}: ${v.stock}`).join(", ")}`;
+
+// ---- turning a finished tool into an answer --------------------------------------------------
+
+const lines = (title, rows, empty) => (rows.length ? `${title}\n${rows.map((r) => `• ${r}`).join("\n")}` : empty);
+const short = (v, n = 90) => String(v ?? "-").replace(/\s+/g, " ").slice(0, n);
+
+const ANSWERS = {
+  test_site: (r) =>
+    `Test ho gaya: **${r.passed} pass, ${r.failed} fail, ${r.skipped} skipped**.\n` +
+    (r.failed ? lines("Ye theek karna hai:", r.problems.filter((c) => c.status === "fail").map((c) => `${c.area}, ${c.name}: ${c.detail}`), "") : "Koi problem nahi mili.") +
+    (r.skipped ? `\n${lines("Ye test nahi hua:", r.problems.filter((c) => c.status === "skipped").map((c) => `${c.name}: ${c.detail}`), "")}` : ""),
+  list_orders: (r) =>
+    lines(`**${r.total} orders**${r.total > list(r.orders).length ? ` (naye ${r.orders.length} dikha raha hoon)` : ""}:`, list(r.orders).map((o) => `**${o.orderNumber}** ${o.customer || ""}, ${rupees(o.total)}, ${o.status}, ${o.payment} ${o.paymentStatus}`), "Koi order nahi mila."),
+  list_products: (r) =>
+    lines(`**${r.total} products**:`, list(r.products).map((p) => `**${p.name}** ${rupees(p.price)}, stock ${p.stock} (${list(p.sizes).map((v) => `${v.size} ${v.color}: ${v.stock}`).join(", ")})`), "Aisa koi product nahi mila."),
+  shop_overview: (r) => {
+    const s = r.summary || r.totals || r.current || r;
+    return [
+      `Sale: **${rupees(s.revenue)}**, orders: **${s.orders ?? 0}**, cancelled: ${s.cancelled ?? 0}`,
+      list(r.topProducts).length ? lines("Sabse zyada bika:", r.topProducts.slice(0, 5).map((p) => `${p.name}: ${p.units}`), "") : "",
+      list(r.alerts).length ? lines("Dhyan do:", r.alerts.map((a) => a.title), "") : "",
+    ].filter(Boolean).join("\n");
+  },
+  list_coupons: (r) => lines("Coupons:", list(r).map((c) => `**${c.code}** ${c.discount_type === "percentage" ? `${Number(c.discount_value)}%` : rupees(c.discount_value)}, ${Number(c.active) ? "chalu" : "band"}, ${String(c.expiry).slice(0, 10)} tak`), "Koi coupon nahi hai."),
+  list_banners: (r) => lines("Banners:", list(r).map((b, i) => `Banner ${i + 1}: ${b.name || b.title || "-"}, ${b.active ? "chalu" : "band"}`), "Koi banner nahi hai."),
+  list_categories: (r) => lines("Categories:", list(r).map((c) => c.name), "Koi category nahi hai."),
+  list_reviews: (r) => lines("Naye reviews:", list(r.reviews || r.items).slice(0, 10).map((v) => `${v.rating}/5 ${short(v.comment || v.body || v.text || v.title)}`), "Koi review nahi hai."),
+  list_returns: (r) => lines("Returns:", list(r.returns || r.items).slice(0, 15).map((v) => `${v.orderNumber || v.order_number || v.id}: ${v.status}`), "Koi return request nahi hai."),
+};
+
+const lastCommand = (messages) => {
+  for (let i = messages.length - 1; i >= 0; i -= 1) if (messages[i].role === "user" && typeof messages[i].content === "string") return i;
+  return -1;
+};
+
+const toReply = (step) => (step.reply ? say(step.reply) : use(...step.call));
+
+// Same contract as one Claude API request: the whole chat in, the next step out.
+const think = async (messages) => {
+  const at = lastCommand(messages);
+  const step = parse(messages[at].content);
+  const after = messages.slice(at + 1);
+  if (!after.length) return step.find ? use(...step.find) : toReply(step);
+
+  const call = after.at(-2).content.find((b) => b.type === "tool_use");
+  const result = after.at(-1).content[0];
+  if (result.is_error) return say(/owner said No/.test(result.content) ? "Theek hai, kuch nahi badla." : /expired/.test(result.content) ? "10 minute ho gaye the, isliye nahi kiya. Dobara bolo." : `Nahi hua: ${result.content}`);
+
+  let data;
+  try {
+    data = JSON.parse(result.content);
+  } catch {
+    data = null;
+  }
+  if (step.find && after.length === 2) return data === null ? say("List bahut badi hai. Naam thoda pura likho.") : toReply(step.then(data));
+  if (ANSWERS[call.name]) return say(data === null ? "List bahut badi hai. Thoda chhota sawal poocho." : ANSWERS[call.name](data));
+  return say("**Ho gaya.** Badlav save ho gaya hai.");
+};
+
+module.exports = { think, parse, HELP };

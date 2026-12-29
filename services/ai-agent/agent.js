@@ -7,6 +7,7 @@
 
 const { randomUUID } = require("crypto");
 const { byName, riskOf, definitions } = require("./tools");
+const basicBrain = require("./basic-brain");
 const { describeError } = require("../../utils/safe-log");
 
 const API_URL = "https://api.anthropic.com/v1/messages";
@@ -27,7 +28,8 @@ const httpError = (message, statusCode = 400) => {
   return error;
 };
 const dailyLimit = () => Math.max(1, Number(process.env.AI_AGENT_DAILY_LIMIT) || 200);
-const isConfigured = () => Boolean(process.env.ANTHROPIC_API_KEY);
+// With a key: Claude understands anything. Without: the free rule-based brain (basic-brain.js).
+const hasAi = () => Boolean(process.env.ANTHROPIC_API_KEY);
 
 const systemPrompt = (now = new Date()) => `You run the KOVENIK online clothing shop for its owner, from inside the admin panel. You manage both sides: the admin (products, stock, orders, coupons, categories, banners, drops, reviews, returns, announcement bar) and the customer site, which you check with test_site.
 
@@ -63,7 +65,8 @@ const pushLog = (session, entry) => {
 };
 
 const publicState = (session) => ({
-  configured: isConfigured(),
+  configured: true,
+  brain: hasAi() ? "ai" : "basic",
   status: session.status,
   auto: session.auto,
   log: session.log,
@@ -79,7 +82,10 @@ const trim = (messages) => {
   return starts.length > KEEP_TURNS ? messages.slice(starts[starts.length - KEEP_TURNS]) : messages;
 };
 
-const askClaude = async (messages, fetchImpl) => {
+const nextStep = async (messages, fetchImpl) => {
+  if (!hasAi()) return basicBrain.think(messages);
+
+
   const today = new Date().toISOString().slice(0, 10);
   if (usageByDay.day !== today) Object.assign(usageByDay, { day: today, count: 0 });
   if (usageByDay.count >= dailyLimit()) throw httpError("Today's AI limit is used up. It resets tomorrow, or raise AI_AGENT_DAILY_LIMIT.", 429);
@@ -156,7 +162,7 @@ const execute = async (session, ctx, call, title) => {
 // Runs until the model is finished or a change needs the admin's answer.
 const loop = async (session, ctx) => {
   for (let step = 0; step < MAX_STEPS; step += 1) {
-    const reply = await askClaude(session.messages, ctx.fetchImpl);
+    const reply = await nextStep(session.messages, ctx.fetchImpl);
     const content = Array.isArray(reply.content) ? reply.content : [];
     const text = content.filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();
     const calls = content.filter((b) => b.type === "tool_use");
@@ -237,7 +243,6 @@ const closePending = (session, message) => {
 };
 
 const sendMessage = (userId, text, ctx) => {
-  if (!isConfigured()) throw httpError("The AI agent is not set up yet: add ANTHROPIC_API_KEY on the server.", 503);
   const message = typeof text === "string" ? text.trim() : "";
   if (!message) throw httpError("Write a message first.");
   if (message.length > MAX_MESSAGE) throw httpError(`Keep the message under ${MAX_MESSAGE} characters.`);
@@ -295,4 +300,4 @@ const reset = (userId) => {
   return getState(userId);
 };
 
-module.exports = { sendMessage, decide, setAuto, getState, reset, isConfigured, _sessions: sessions, _usage: usageByDay };
+module.exports = { sendMessage, decide, setAuto, getState, reset, _sessions: sessions, _usage: usageByDay };
