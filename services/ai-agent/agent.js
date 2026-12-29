@@ -257,7 +257,12 @@ const closePending = (session, message) => {
   session.pending = null;
 };
 
-const sendMessage = (userId, text, ctx) => {
+// A misheard word must never delete something or cancel an order: those need a real click.
+const refuseVoice = (pending, approve, via) => {
+  if (via === "voice" && approve === true && pending.actions.some((a) => a.danger)) throw httpError("Delete and cancel cannot be approved by voice. Press the button.", 403);
+};
+
+const sendMessage = (userId, text, ctx, { via } = {}) => {
   const message = typeof text === "string" ? text.trim() : "";
   if (!message) throw httpError("Write a message first.");
   if (message.length > MAX_MESSAGE) throw httpError(`Keep the message under ${MAX_MESSAGE} characters.`);
@@ -270,8 +275,9 @@ const sendMessage = (userId, text, ctx) => {
     const yes = /^(y|yes|ha+n?|haan ji|ha karo|haan karo|ok|okay|kar do|kardo|karo|yes karo)$/.test(word);
     const no = /^(n|no|na+|nahi|nahin|nhi|mat karo|rehne do|cancel)$/.test(word);
     if (yes || no) {
+      refuseVoice(session.pending, yes, via);
       pushLog(session, { type: "you", text: message });
-      return decide(userId, { id: session.pending.id, approve: yes }, ctx);
+      return decide(userId, { id: session.pending.id, approve: yes, via }, ctx);
     }
   }
 
@@ -287,12 +293,13 @@ const sendMessage = (userId, text, ctx) => {
   return publicState(session);
 };
 
-const decide = (userId, { id, approve }, ctx) => {
+const decide = (userId, { id, approve, via }, ctx) => {
   const session = getSession(userId);
   const pending = session.pending;
   // Clearing `pending` before running anything means a double click can never run a change twice.
   if (!pending || pending.id !== id || session.status === "working") throw httpError("This request is no longer waiting. Ask again.", 409);
   if (typeof approve !== "boolean") throw httpError("Choose Yes or No.");
+  refuseVoice(pending, approve, via);
   const expired = Date.now() - pending.createdAt > APPROVAL_TTL_MS;
 
   if (!approve || expired) {

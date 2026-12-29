@@ -94,3 +94,34 @@ test("only recent cards are kept", async (t) => {
   for (let i = 0; i < 13; i += 1) await a.ask("products dikhao");
   assert.equal(cards(agent.getState(a.user)).length, 10);
 });
+
+test("danger actions cannot be approved by voice, by decision or by saying haan", async (t) => {
+  free(t);
+  for (const line of ["black hoodie delete karo", "order ARD-7-AB cancel karo, out of stock"]) {
+    const a = open();
+    const { pending } = await a.ask(line, { via: "voice" });
+    assert.equal(pending.actions[0].danger, true);
+    const before = agent.getState(a.user).log.length;
+    assert.throws(() => agent.decide(a.user, { id: pending.id, approve: true, via: "voice" }, a.ctx), (e) => e.statusCode === 403);
+    assert.throws(() => agent.sendMessage(a.user, "haan", a.ctx, { via: "voice" }), (e) => e.statusCode === 403);
+    const still = agent.getState(a.user);
+    assert.equal(still.pending.id, pending.id, "the card stays open for the button");
+    assert.equal(still.log.length, before);
+    assert.equal(a.writes.length, 0);
+    agent.decide(a.user, { id: pending.id, approve: true }, a.ctx);
+    await a.settle();
+    assert.equal(a.writes.length, 1, "a click still works");
+  }
+});
+
+test("voice may refuse a danger card and approve an ordinary one", async (t) => {
+  free(t);
+  const a = open();
+  await a.ask("black hoodie delete karo");
+  await a.ask("nahi", { via: "voice" });
+  assert.equal(agent.getState(a.user).pending, null);
+  assert.equal(a.writes.length, 0);
+  await a.ask("black hoodie ka price 1499 karo", { via: "voice" });
+  await a.ask("haan", { via: "voice" });
+  assert.equal(a.writes.length, 1);
+});

@@ -32,8 +32,8 @@ const handler = (work) => async (req, res) => {
 
 module.exports = {
   state: handler((req) => agent.getState(req.user.id)),
-  message: handler((req) => agent.sendMessage(req.user.id, req.body?.message, context(req))),
-  decision: handler((req) => agent.decide(req.user.id, { id: req.body?.id, approve: req.body?.approve }, context(req))),
+  message: handler((req) => agent.sendMessage(req.user.id, req.body?.message, context(req), { via: req.body?.via })),
+  decision: handler((req) => agent.decide(req.user.id, { id: req.body?.id, approve: req.body?.approve, via: req.body?.via }, context(req))),
   auto: handler((req) => agent.setAuto(req.user.id, req.body?.auto === true)),
   reset: handler((req) => agent.reset(req.user.id)),
 };
