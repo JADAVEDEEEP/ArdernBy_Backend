@@ -148,6 +148,16 @@ adminRouter.post("/newsletter/campaigns/:id/cancel", superAdminOnly, writeLimite
 adminRouter.get("/newsletter/campaigns/:id/recipients", superAdminOnly, campaignsC.recipients);
 adminRouter.get("/newsletter/campaigns/:id/report.csv", superAdminOnly, exportLimiter, campaignsC.reportCsv);
 
+// AI Agent (chat in the admin panel). It calls the routes in this file with the same admin's session,
+// so it has no extra powers; changes wait for a Yes / No (services/ai-agent).
+const aiAgent = require("../controller/ai-agent.controller");
+const agentLimiter = rateLimit({ name: "ai-agent", windowMs: 60 * 1000, max: 15, keyFn: perUser, message: "Too many messages. Please wait a moment." });
+adminRouter.get("/agent", aiAgent.state);
+adminRouter.post("/agent/message", agentLimiter, aiAgent.message);
+adminRouter.post("/agent/decision", agentLimiter, aiAgent.decision);
+adminRouter.post("/agent/auto", writeLimiter, aiAgent.auto);
+adminRouter.post("/agent/reset", writeLimiter, aiAgent.reset);
+
 // The caller's own account security.
 adminRouter.get("/security", ops.getSecurity);
 adminRouter.post("/security/sign-out-everywhere", writeLimiter, ops.signOutEverywhere);

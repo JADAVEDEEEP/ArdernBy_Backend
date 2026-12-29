@@ -1,0 +1,39 @@
+const agent = require("../services/ai-agent/agent");
+const { createApi } = require("../services/ai-agent/api-client");
+const { runSiteTest, loadTestUser, signTestToken } = require("../services/ai-agent/site-test");
+const { poolPromise } = require("../config/sql");
+const { publicMessage } = require("../utils/public-error");
+const { describeError } = require("../utils/safe-log");
+
+const localApi = () => `http://127.0.0.1:${Number(process.env.PORT) || 5000}`;
+
+const context = (req) => ({
+  fetchImpl: fetch,
+  api: createApi({ headers: req.headers }),
+  testSite: async (onCheck) =>
+    runSiteTest({
+      apiUrl: localApi(),
+      siteUrl: process.env.SITE_URL,
+      testUser: await loadTestUser(await poolPromise),
+      signToken: signTestToken,
+      onCheck,
+    }),
+});
+
+const handler = (work) => async (req, res) => {
+  try {
+    return res.status(200).json({ success: true, ...(await work(req)) });
+  } catch (error) {
+    const status = Number.isInteger(error.statusCode) ? error.statusCode : 500;
+    if (status >= 500 && !error.statusCode) console.error("AI agent error:", describeError(error));
+    return res.status(status).json({ success: false, message: error.statusCode ? error.message : publicMessage(error, "Something went wrong. Please try again.") });
+  }
+};
+
+module.exports = {
+  state: handler((req) => agent.getState(req.user.id)),
+  message: handler((req) => agent.sendMessage(req.user.id, req.body?.message, context(req))),
+  decision: handler((req) => agent.decide(req.user.id, { id: req.body?.id, approve: req.body?.approve }, context(req))),
+  auto: handler((req) => agent.setAuto(req.user.id, req.body?.auto === true)),
+  reset: handler((req) => agent.reset(req.user.id)),
+};

@@ -1,0 +1,25 @@
+# Tests the live shop every morning (about 9:17 India time). No AI, no cost.
+# GitHub emails the repository owner when it fails.
+name: Test live site
+
+on:
+  schedule:
+    - cron: "47 3 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/site-check.js
+        env:
+          API_URL: https://ardernby-backend.onrender.com
+          SITE_URL: https://kovenik.in
