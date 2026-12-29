@@ -41,6 +41,7 @@ How to work
 - For a change, call the tool directly. The panel shows the owner a Yes / No card by itself, so never ask for permission in text first. You may call several change tools together.
 - After a change, look at the tool result and say what is now true. If a tool fails, say so plainly with the reason. Never claim something was done, tested or found unless a tool result shows it.
 - If the owner says No, do not try that change again unless asked.
+- Products, orders and sales you look up are shown to the owner as cards by themselves. Then answer in one short line (how many, or what matters); never repeat the list, names or numbers that are on the cards.
 - After test_site, give the pass count, then every failure with what is wrong and what to do, then what was skipped and why.
 - You cannot do refunds without a cancellation, users and roles, newsletter sending, photos, or code changes. Say which admin page does it.
 
@@ -71,7 +72,7 @@ const publicState = (session) => ({
   auto: session.auto,
   log: session.log,
   pending: session.pending
-    ? { id: session.pending.id, actions: session.pending.actions.map(({ title, rows, note, danger }) => ({ title, rows, note: note || null, danger: Boolean(danger) })) }
+    ? { id: session.pending.id, actions: session.pending.actions.map(({ title, rows, note, danger, image }) => ({ title, rows, note: note || null, danger: Boolean(danger), image: image || null })) }
     : null,
 });
 
@@ -130,6 +131,17 @@ const withoutPrivate = (value, depth = 0) => {
   return Object.fromEntries(Object.entries(value).filter(([k]) => !PRIVATE_KEY.test(k)).map(([k, v]) => [k, withoutPrivate(v, depth + 1)]));
 };
 
+// The page reads the whole log again and again while the agent works, so only recent cards are kept.
+const KEEP_CARDS = 10;
+const attachCard = (session, step, card) => {
+  step.card = card;
+  session.log.filter((e) => e.card).slice(0, -KEEP_CARDS).forEach((e) => delete e.card);
+};
+// Looking a product up just to change it is not an answer: the Yes / No card shows it instead.
+const dropLookupCards = (session) => {
+  for (let i = session.log.length - 1; i >= 0 && session.log[i].type !== "you"; i -= 1) delete session.log[i].card;
+};
+
 const LABELS = {
   shop_overview: "Checking sales", list_orders: "Reading orders", list_products: "Reading products", get_product: "Opening product",
   list_categories: "Reading categories", list_coupons: "Reading coupons", list_banners: "Reading banners", list_drops: "Reading drops",
@@ -141,6 +153,8 @@ const execute = async (session, ctx, call, title) => {
   const step = pushLog(session, { type: "step", text: title || LABELS[call.name] || call.name, status: "running" });
   try {
     const value = await tool.run(ctx.api, call.input || {}, {
+      // For the page only (see cards.js); `value` below is all the brain gets.
+      card: (card) => card && attachCard(session, step, card),
       testSite: async () => {
         step.checks = [];
         const report = await ctx.testSite((check) => step.checks.push(check));
@@ -191,6 +205,7 @@ const loop = async (session, ctx) => {
       }
       try {
         const plan = await tool.plan(ctx.api, call.input || {});
+        dropLookupCards(session);
         if (risk === "routine" && session.auto) results.set(call.id, await execute(session, ctx, call, plan.title));
         else waiting.push({ call, ...plan });
       } catch (error) {

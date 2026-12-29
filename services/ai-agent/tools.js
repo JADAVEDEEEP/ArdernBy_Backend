@@ -6,11 +6,15 @@
 // `plan` turns a requested change into the sentence and before/after rows shown on the Yes / No
 // card. It reads live data, so the admin approves what will really happen, not the model's summary.
 //
+// A read tool may also call `ctx.card(...)` with what the admin sees as cards (cards.js). It is for the
+// page only and is never part of the returned value.
+//
 // Deliberately NOT here: refunds, users and roles, admin invites, newsletter sending, security.
 
 const { canTransition } = require("../../utils/order-state");
 const reasons = require("../../utils/reasons");
 const { closeTo } = require("./words");
+const { productsCard, ordersCard, salesCard, photoOf } = require("./cards");
 
 const enc = encodeURIComponent;
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -209,10 +213,11 @@ const TOOLS = [
     name: "shop_overview", risk: "read",
     description: "Sales, orders, best sellers and alerts (low stock, failed payments) for a period. Use for 'how is business', 'today's sales'.",
     input_schema: schema({ from: S("YYYY-MM-DD"), to: S("YYYY-MM-DD") }),
-    run: async (api, i) => {
+    run: async (api, i, ctx) => {
       const query = new URLSearchParams(Object.entries({ from: i.from, to: i.to }).filter(([, v]) => v)).toString();
       const [analytics, alerts] = await Promise.all([api.get(`/api/admin/analytics${query ? `?${query}` : ""}`), api.get("/api/admin/alerts")]);
       const { series, ...data } = analytics.data || {};
+      ctx?.card?.(salesCard(data, alerts.alerts));
       return { ...data, alerts: alerts.alerts };
     },
   },
@@ -220,7 +225,7 @@ const TOOLS = [
     name: "list_orders", risk: "read",
     description: "Orders, newest first. Filter by status, payment status, date or text.",
     input_schema: schema({ status: S("Order status"), payment_status: S("Payment status"), since: S("Placed on or after, YYYY-MM-DD"), until: S("Placed on or before, YYYY-MM-DD"), search: S("Order number or customer name"), limit: N("Default 20, max 50") }),
-    run: async (api, i) => {
+    run: async (api, i, ctx) => {
       const since = i.since ? new Date(`${i.since}T00:00:00+05:30`).getTime() : null;
       const until = i.until ? new Date(`${i.until}T23:59:59.999+05:30`).getTime() : null;
       const rows = list((await api.get("/api/orders/admin/all")).orders).filter(
@@ -231,26 +236,31 @@ const TOOLS = [
           (!until || new Date(o.created_at).getTime() <= until) &&
           (!i.search || `${o.order_number} ${o.shipping_name}`.toLowerCase().includes(String(i.search).toLowerCase()))
       );
-      return { total: rows.length, orders: rows.slice(0, cap(i.limit, 20, 50)).map(shortOrder) };
+      const shown = rows.slice(0, cap(i.limit, 20, 50));
+      ctx?.card?.(ordersCard(shown, rows.length));
+      return { total: rows.length, orders: shown.map(shortOrder) };
     },
   },
   {
     name: "list_products", risk: "read",
     description: "Products with price and stock per size. Use max_stock to find low or sold-out items.",
     input_schema: schema({ search: S("Name, tag or colour"), category: S("Category slug"), max_stock: N("Only products having a size with this stock or less"), limit: N("Default 20, max 100") }),
-    run: async (api, i) => {
+    run: async (api, i, ctx) => {
       const found = findProducts(await allProducts(api), i.search);
       const rows = found.rows.filter(
         (p) => (!i.category || same(p.category_slug, i.category)) && (i.max_stock === undefined || list(p.variants).some((v) => Number(v.inventory) <= Number(i.max_stock)))
       );
-      return { total: rows.length, exact: found.exact, products: rows.slice(0, cap(i.limit, 20, 100)).map(shortProduct) };
+      const shown = rows.slice(0, cap(i.limit, 20, 100));
+      ctx?.card?.(productsCard(shown, rows.length));
+      return { total: rows.length, exact: found.exact, products: shown.map(shortProduct) };
     },
   },
   {
     name: "get_product", risk: "read", description: "Everything about one product.",
     input_schema: schema({ slug: S("Product slug") }, ["slug"]),
-    run: async (api, i) => {
+    run: async (api, i, ctx) => {
       const p = await getProduct(api, i.slug);
+      ctx?.card?.(productsCard([p]));
       return { ...shortProduct(p), ...Object.fromEntries(Object.keys(EDITABLE).map((k) => [k, p[k]])) };
     },
   },
@@ -282,7 +292,7 @@ const TOOLS = [
     input_schema: schema({ slug: S("Product slug"), sizes: { type: "array", items: schema({ size: S("Size"), color: S("Colour, needed if the size has several"), stock: N("New stock") }, ["size", "stock"]) } }, ["slug", "sizes"]),
     plan: async (api, i) => {
       const p = await getProduct(api, i.slug);
-      return { title: `Stock: ${p.name}`, rows: variantsWith(p, i.sizes).rows };
+      return { title: `Stock: ${p.name}`, image: photoOf(p), rows: variantsWith(p, i.sizes).rows };
     },
     run: async (api, i) => {
       const p = await getProduct(api, i.slug);
@@ -313,7 +323,7 @@ const TOOLS = [
     plan: async (api, i) => {
       const p = await getProduct(api, i.slug);
       const changes = await cleanChanges(api, p, i);
-      return { title: `Change ${p.name}`, rows: Object.keys(changes).filter((k) => EDITABLE[k]).map((k) => ({ label: EDITABLE[k], from: show(k, p[k]), to: show(k, changes[k]) })) };
+      return { title: `Change ${p.name}`, image: photoOf(p), rows: Object.keys(changes).filter((k) => EDITABLE[k]).map((k) => ({ label: EDITABLE[k], from: show(k, p[k]), to: show(k, changes[k]) })) };
     },
     run: async (api, i) => {
       const p = await getProduct(api, i.slug);
@@ -344,7 +354,7 @@ const TOOLS = [
     input_schema: schema({ slug: S("Product slug") }, ["slug"]),
     plan: async (api, i) => {
       const p = await getProduct(api, i.slug);
-      return { title: `Delete ${p.name}`, note: "This cannot be undone.", danger: true, rows: [{ label: "Price", from: rupees(p.price) }, { label: "Stock", from: String(p.inventory) }] };
+      return { title: `Delete ${p.name}`, image: photoOf(p), note: "This cannot be undone.", danger: true, rows: [{ label: "Price", from: rupees(p.price) }, { label: "Stock", from: String(p.inventory) }] };
     },
     run: async (api, i) => {
       const p = await getProduct(api, i.slug);

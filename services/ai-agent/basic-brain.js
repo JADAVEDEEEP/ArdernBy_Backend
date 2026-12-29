@@ -185,18 +185,18 @@ const parse = (raw, product = "") => {
     const rows = list(data?.products);
     if (!rows.length) return reply(`"${words.join(" ")}" naam ka product nahi mila. **Products dikhao** likho, sahi naam mil jayega.`);
     // A guess (spelling, half a name) is never changed without checking the name first.
-    if (data.exact === false) return reply(`Kaunsa product? Shayad ye:\n${rows.slice(0, 8).map((p) => `• ${p.name}`).join("\n")}\nBas naam likh do.`);
+    if (data.exact === false) return reply("Kaunsa product? Shayad inme se koi. Card dabao ya naam likh do.");
     const exact = rows.filter((p) => String(p.name).toLowerCase() === words.join(" "));
     // Colours are searched too, so prefer the one product whose own name has every word.
     const named = rows.filter((p) => words.every((w) => String(p.name).toLowerCase().includes(w)));
     const pick = rows.length === 1 ? rows[0] : exact.length === 1 ? exact[0] : named.length === 1 && data.total === rows.length ? named[0] : null;
-    return pick ? then(pick) : reply(`Kaunsa product? Bas naam likh do:\n${rows.map((p) => `• ${p.name}`).join("\n")}`);
+    return pick ? then(pick) : reply("Kaunsa product? Card dabao ya naam likh do.");
   } });
 
   const everything = () => call("list_products", { limit: 100 });
   const look = () => ({ find: ["list_products", { search: words.join(" "), limit: 30 }], then: (data) => {
     const rows = list(data?.products);
-    if (rows.length) return reply(rows.length <= 5 ? rows.map(describeProduct).join("\n\n") : ANSWERS.list_products(data));
+    if (rows.length) return reply(ANSWERS.list_products(data));
     return /\b(products|stock|price|dikhao)\b/.test(t) ? everything() : reply(CONFUSED(raw));
   } });
 
@@ -246,30 +246,23 @@ const parse = (raw, product = "") => {
 // Short on purpose: repeating the whole command list at every misunderstanding helps nobody.
 const CONFUSED = (raw) => `"${raw.trim().slice(0, 60)}" samajh nahi aaya. Kya karna hai: **products**, **orders**, **stock**, **price**, **sale** ya **site test**? Saare commands ke liye **help** likho.`;
 
-const describeProduct = (p) =>
-  `**${p.name}**: ${rupees(p.price)} (MRP ${rupees(p.mrp)}), stock ${p.stock}\n${list(p.sizes).map((v) => `${v.size} / ${v.color}: ${v.stock}`).join(", ")}`;
-
 // ---- turning a finished tool into an answer --------------------------------------------------
 
 const lines = (title, rows, empty) => (rows.length ? `${title}\n${rows.map((r) => `• ${r}`).join("\n")}` : empty);
 const short = (v, n = 90) => String(v ?? "-").replace(/\s+/g, " ").slice(0, n);
 
+// Products, orders and sales appear as cards on the page, so their answer is one short line.
+const some = (total, shown) => (total > shown ? `, pehle ${shown} dikha raha hoon` : "");
 const ANSWERS = {
   test_site: (r) =>
     `Test ho gaya: **${r.passed} pass, ${r.failed} fail, ${r.skipped} skipped**.\n` +
     (r.failed ? lines("Ye theek karna hai:", r.problems.filter((c) => c.status === "fail").map((c) => `${c.area}, ${c.name}: ${c.detail}`), "") : "Koi problem nahi mili.") +
     (r.skipped ? `\n${lines("Ye test nahi hua:", r.problems.filter((c) => c.status === "skipped").map((c) => `${c.name}: ${c.detail}`), "")}` : ""),
-  list_orders: (r) =>
-    lines(`**${r.total} orders**${r.total > list(r.orders).length ? ` (naye ${r.orders.length} dikha raha hoon)` : ""}:`, list(r.orders).map((o) => `**${o.orderNumber}** ${o.customer || ""}, ${rupees(o.total)}, ${o.status}, ${o.payment} ${o.paymentStatus}`), "Koi order nahi mila."),
-  list_products: (r) =>
-    lines(`**${r.total} products**${r.total > list(r.products).length ? ` (pehle ${r.products.length})` : ""}:`, list(r.products).map((p) => `**${p.name}** ${rupees(p.price)}, stock ${p.stock}${p.low ? ` (${p.low})` : ""}`), "Koi product nahi mila."),
+  list_orders: (r) => (r.total ? `**${r.total} order${r.total > 1 ? "s" : ""}** mile${some(r.total, list(r.orders).length)}.` : "Koi order nahi mila."),
+  list_products: (r) => (!r.total ? "Koi product nahi mila." : r.total === 1 ? `Ye raha **${r.products[0].name}**.` : `**${r.total} products** mile${some(r.total, list(r.products).length)}.`),
   shop_overview: (r) => {
-    const s = r.summary || r.totals || r.current || r;
-    return [
-      `Sale: **${rupees(s.revenue)}**, orders: **${s.orders ?? 0}**, cancelled: ${s.cancelled ?? 0}`,
-      list(r.topProducts).length ? lines("Sabse zyada bika:", r.topProducts.slice(0, 5).map((p) => `${p.name}: ${p.units}`), "") : "",
-      list(r.alerts).length ? lines("Dhyan do:", r.alerts.map((a) => a.title), "") : "",
-    ].filter(Boolean).join("\n");
+    const s = r.summary || {};
+    return `Sale **${rupees(s.revenue)}**, **${s.orders ?? 0} orders**.${list(r.alerts).length ? " Kuch cheezon par dhyan dena hai." : ""}`;
   },
   list_coupons: (r) => lines("Coupons:", list(r).map((c) => `**${c.code}** ${c.discount_type === "percentage" ? `${Number(c.discount_value)}%` : rupees(c.discount_value)}, ${Number(c.active) ? "chalu" : "band"}, ${String(c.expiry).slice(0, 10)} tak`), "Koi coupon nahi hai."),
   list_banners: (r) => lines("Banners:", list(r).map((b, i) => `Banner ${i + 1}: ${b.name || b.title || "-"}, ${b.active ? "chalu" : "band"}`), "Koi banner nahi hai."),
@@ -321,10 +314,8 @@ const think = async (messages) => {
   if (step.find && after.length === 2) return data === null ? say("List bahut badi hai. Naam thoda pura likho.") : toReply(step.then(data));
   if (ANSWERS[call.name]) {
     if (data === null) return say("Jawab padh nahi paya. Dobara try karo.");
-    // For "what is running out", say which sizes.
     if (call.name === "list_products" && call.input.max_stock !== undefined) {
-      if (!data.total) return say("Sab theek hai, koi size khatam nahi ho raha.");
-      for (const p of data.products) p.low = list(p.sizes).filter((v) => v.stock <= call.input.max_stock).map((v) => `${v.size} ${v.color}: ${v.stock}`).join(", ");
+      return say(data.total ? `**${data.total} product${data.total > 1 ? "s" : ""}** mein koi size khatam ho raha hai.` : "Sab theek hai, koi size khatam nahi ho raha.");
     }
     return say(ANSWERS[call.name](data));
   }

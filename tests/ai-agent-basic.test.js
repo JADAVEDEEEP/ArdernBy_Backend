@@ -30,6 +30,7 @@ const open = () => {
   const settle = async () => (await agent._sessions.get(user).done, agent.getState(user));
   return {
     writes, last: () => agent.getState(user).log.at(-1).text,
+    card: () => agent.getState(user).log.filter((e) => e.card).at(-1)?.card,
     ask: async (t) => (agent.sendMessage(user, t, ctx), settle()),
     answer: async (approve) => (agent.decide(user, { id: agent.getState(user).pending.id, approve }, ctx), settle()),
   };
@@ -82,7 +83,8 @@ test("percentages, two numbers and 'mat karo' never become a price", () => {
 test("orders, sales and the site test are answered in plain words", async () => {
   const a = open();
   await a.ask("aaj ke orders dikhao");
-  assert.match(a.last(), /1 orders.*[\s\S]*ARD-7-AB.*Asha/);
+  assert.match(a.last(), /1 order/);
+  assert.equal(a.card().orders[0].orderNumber, "ARD-7-AB");
   await a.ask("is hafte ki sale batao");
   assert.match(a.last(), /₹5,000/);
   await a.ask("pura site test karo");
@@ -95,6 +97,8 @@ test("the ways people really write 'show me all products' all work, and never an
     const a = open();
     await a.ask(t);
     assert.match(a.last(), /^\*\*3 products/, t);
+    assert.ok(!a.last().includes("\n"), "one short line, the list is on the cards");
+    assert.equal(a.card().products.length, 3, t);
   }
   for (const [t, tool] of [["orders dikhav", "list_orders"], ["aaj kitne order aaye", "list_orders"], ["site check karo", "test_site"], ["website test kro", "test_site"], ["aaj kitni sale hui", "shop_overview"], ["kitna paisa kamaya", "shop_overview"], ["coupan dikhav", "list_coupons"]]) {
     assert.equal(parse(t).call?.[0], tool, t);
@@ -125,7 +129,8 @@ test("a misspelt product name is asked about, and typing 'nahi' cancels", async 
   const a = open();
   agent.setAuto(`free-${n}`, true);
   assert.equal((await a.ask("drgon polo size M ka stock 20 karo")).pending, null);
-  assert.match(a.last(), /Shayad ye[\s\S]*Dragon Polo/);
+  assert.match(a.last(), /Shayad/);
+  assert.deepEqual(a.card().products.map((p) => p.name), ["Dragon Polo"]);
   await a.ask("black hoodie ka price 1499 karo");
   await a.ask("nahi");
   assert.equal(a.writes.length, 0);
