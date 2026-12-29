@@ -10,6 +10,7 @@
 
 const { canTransition } = require("../../utils/order-state");
 const reasons = require("../../utils/reasons");
+const { closeTo } = require("./words");
 
 const enc = encodeURIComponent;
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -57,6 +58,26 @@ const getCoupon = async (api, code) => {
   const row = list((await api.get("/api/coupons")).coupons).find((c) => same(c.code, code));
   if (!row) throw bad(`Coupon ${code} was not found.`);
   return row;
+};
+
+// Word search over name, tags and colours. Hyphens do not matter ("tshirt" finds "T-Shirt") and small
+// spelling mistakes are forgiven. `exact` is false when the match is only a guess, so a caller can ask
+// before changing anything.
+const flat = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+const findProducts = (products, search) => {
+  const words = String(search || "").toLowerCase().split(/\s+/).map(flat).filter(Boolean);
+  if (!words.length) return { rows: products, exact: true };
+  const scored = products.map((p) => {
+    const parts = [p.name, p.tags, p.slug, ...list(p.variants).map((v) => v.color)];
+    const whole = parts.map(flat).join(" ");
+    const tokens = parts.join(" ").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    const hits = words.map((w) => (whole.includes(w) || (w.length > 3 && w.endsWith("s") && whole.includes(w.slice(0, -1))) ? 2 : tokens.some((k) => closeTo(w, k)) ? 1 : 0));
+    return { p, exact: hits.every((h) => h === 2), score: hits.reduce((a, b) => a + b, 0) };
+  });
+  const sure = scored.filter((x) => x.exact);
+  if (sure.length) return { rows: sure.map((x) => x.p), exact: true };
+  const best = Math.max(0, ...scored.map((x) => x.score));
+  return { rows: best ? scored.filter((x) => x.score === best).map((x) => x.p) : [], exact: false };
 };
 
 const shortProduct = (p) => ({
@@ -198,14 +219,16 @@ const TOOLS = [
   {
     name: "list_orders", risk: "read",
     description: "Orders, newest first. Filter by status, payment status, date or text.",
-    input_schema: schema({ status: S("Order status"), payment_status: S("Payment status"), since: S("Placed on or after, YYYY-MM-DD"), search: S("Order number or customer name"), limit: N("Default 20, max 50") }),
+    input_schema: schema({ status: S("Order status"), payment_status: S("Payment status"), since: S("Placed on or after, YYYY-MM-DD"), until: S("Placed on or before, YYYY-MM-DD"), search: S("Order number or customer name"), limit: N("Default 20, max 50") }),
     run: async (api, i) => {
       const since = i.since ? new Date(`${i.since}T00:00:00+05:30`).getTime() : null;
+      const until = i.until ? new Date(`${i.until}T23:59:59.999+05:30`).getTime() : null;
       const rows = list((await api.get("/api/orders/admin/all")).orders).filter(
         (o) =>
           (!i.status || same(o.status, i.status)) &&
           (!i.payment_status || same(o.payment_status, i.payment_status)) &&
           (!since || new Date(o.created_at).getTime() >= since) &&
+          (!until || new Date(o.created_at).getTime() <= until) &&
           (!i.search || `${o.order_number} ${o.shipping_name}`.toLowerCase().includes(String(i.search).toLowerCase()))
       );
       return { total: rows.length, orders: rows.slice(0, cap(i.limit, 20, 50)).map(shortOrder) };
@@ -214,16 +237,13 @@ const TOOLS = [
   {
     name: "list_products", risk: "read",
     description: "Products with price and stock per size. Use max_stock to find low or sold-out items.",
-    input_schema: schema({ search: S("Name, tag or colour"), category: S("Category slug"), max_stock: N("Only products having a size with this stock or less"), limit: N("Default 20, max 60") }),
+    input_schema: schema({ search: S("Name, tag or colour"), category: S("Category slug"), max_stock: N("Only products having a size with this stock or less"), limit: N("Default 20, max 100") }),
     run: async (api, i) => {
-      const words = String(i.search || "").toLowerCase().split(/\s+/).filter(Boolean);
-      const rows = (await allProducts(api)).filter(
-        (p) =>
-          words.every((w) => `${p.name} ${p.tags || ""} ${p.slug} ${list(p.variants).map((v) => v.color).join(" ")}`.toLowerCase().includes(w)) &&
-          (!i.category || same(p.category_slug, i.category)) &&
-          (i.max_stock === undefined || list(p.variants).some((v) => Number(v.inventory) <= Number(i.max_stock)))
+      const found = findProducts(await allProducts(api), i.search);
+      const rows = found.rows.filter(
+        (p) => (!i.category || same(p.category_slug, i.category)) && (i.max_stock === undefined || list(p.variants).some((v) => Number(v.inventory) <= Number(i.max_stock)))
       );
-      return { total: rows.length, products: rows.slice(0, cap(i.limit, 20, 60)).map(shortProduct) };
+      return { total: rows.length, exact: found.exact, products: rows.slice(0, cap(i.limit, 20, 100)).map(shortProduct) };
     },
   },
   {

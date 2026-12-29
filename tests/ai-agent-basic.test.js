@@ -76,7 +76,7 @@ test("size and colour pick exactly one stock line", async () => {
 });
 
 test("percentages, two numbers and 'mat karo' never become a price", () => {
-  for (const t of ["hoodie price 10% kam karo", "hoodie price 200 badhao", "hoodie price 1299 se 1499 karo", "hoodie delete mat karo", "price 1499 karo"]) assert.ok(parse(t).reply, t);
+  for (const t of ["hoodie price 10% kam karo", "hoodie price 200 badhao", "hoodie price 1299 se 1499 karo", "hoodie delete mat karo", "price 1499 karo", "hoodie price kam karo"]) assert.ok(parse(t).reply, t);
 });
 
 test("orders, sales and the site test are answered in plain words", async () => {
@@ -88,4 +88,45 @@ test("orders, sales and the site test are answered in plain words", async () => 
   await a.ask("pura site test karo");
   assert.match(a.last(), /1 fail[\s\S]*\/shop: HTTP 500[\s\S]*no test customer/);
   assert.equal((await a.ask("order ARD-7-AB ko packed karo")).pending.actions[0].rows[0].to, "Packed");
+});
+
+test("the ways people really write 'show me all products' all work, and never answer with the help list", async () => {
+  for (const t of ["products dikhav muje sare ?", "sare product batao", "mane badha products batav", "prodcts dikhao", "kitne products hai", "price list dikhao", "kitna stock hai", "products"]) {
+    const a = open();
+    await a.ask(t);
+    assert.match(a.last(), /^\*\*3 products/, t);
+  }
+  for (const [t, tool] of [["orders dikhav", "list_orders"], ["aaj kitne order aaye", "list_orders"], ["site check karo", "test_site"], ["website test kro", "test_site"], ["aaj kitni sale hui", "shop_overview"], ["kitna paisa kamaya", "shop_overview"], ["coupan dikhav", "list_coupons"]]) {
+    assert.equal(parse(t).call?.[0], tool, t);
+  }
+  const lost = parse("kuch bhi karo xyz").reply;
+  assert.ok(lost.length < 250 && /samajh nahi aaya/.test(lost));
+});
+
+test("a short answer to the agent's question finishes the first command", async () => {
+  for (const [talk, check] of [
+    [["hoodie ka price 1499 karo", "Black Hoodie"], (w) => w.path === "/api/products/bh" && w.body.price === 1499],
+    [["blak hoodie ka price 1499 karo", "black hoodie"], (w) => w.path === "/api/products/bh" && w.body.price === 1499],
+    [["dragon polo ka stock 20 karo", "M"], (w) => w.body.variants[0].inventory === 20 && w.body.variants[1].inventory === 2],
+    [["price badlo", "dragon polo", "1599"], (w) => w.path === "/api/products/polo" && w.body.price === 1599],
+    [["order ARD-7-AB cancle karo", "out of stock"], (w) => w.body.reasonCode === "out_of_stock"],
+  ]) {
+    const a = open();
+    let state;
+    for (const line of talk) state = await a.ask(line);
+    assert.ok(state.pending, talk.join(" > "));
+    assert.equal(a.writes.length, 0);
+    await a.ask("haan");
+    assert.ok(check(a.writes[0]), talk.join(" > "));
+  }
+});
+
+test("a misspelt product name is asked about, and typing 'nahi' cancels", async () => {
+  const a = open();
+  agent.setAuto(`free-${n}`, true);
+  assert.equal((await a.ask("drgon polo size M ka stock 20 karo")).pending, null);
+  assert.match(a.last(), /Shayad ye[\s\S]*Dragon Polo/);
+  await a.ask("black hoodie ka price 1499 karo");
+  await a.ask("nahi");
+  assert.equal(a.writes.length, 0);
 });

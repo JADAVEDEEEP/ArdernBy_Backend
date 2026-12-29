@@ -14,7 +14,7 @@ const API_URL = "https://api.anthropic.com/v1/messages";
 const DEFAULT_MODEL = "claude-haiku-5-5";
 const MAX_STEPS = 14;
 const MAX_MESSAGE = 2000;
-const MAX_RESULT = 24_000;
+const MAX_RESULT = 24_000; // for the AI, where length costs money; the free brain reads everything
 const KEEP_TURNS = 8;
 const SESSION_TTL_MS = 60 * 60 * 1000;
 const APPROVAL_TTL_MS = 10 * 60 * 1000;
@@ -118,7 +118,7 @@ const nextStep = async (messages, fetchImpl) => {
 
 const toResult = (id, value, isError = false) => {
   let text = typeof value === "string" ? value : JSON.stringify(value ?? { ok: true });
-  if (text.length > MAX_RESULT) text = `${text.slice(0, MAX_RESULT)}\n[cut: too long, ask for fewer results]`;
+  if (hasAi() && text.length > MAX_RESULT) text = `${text.slice(0, MAX_RESULT)}\n[cut: too long, ask for fewer results]`;
   return { type: "tool_result", tool_use_id: id, content: text, ...(isError ? { is_error: true } : {}) };
 };
 
@@ -248,6 +248,17 @@ const sendMessage = (userId, text, ctx) => {
   if (message.length > MAX_MESSAGE) throw httpError(`Keep the message under ${MAX_MESSAGE} characters.`);
   const session = getSession(userId);
   if (session.status === "working") throw httpError("The agent is still working. Wait for it to finish.", 409);
+
+  // Typing "haan" or "nahi" works like pressing the button.
+  if (session.pending) {
+    const word = message.toLowerCase().replace(/[^a-z ]/g, "").trim();
+    const yes = /^(y|yes|ha+n?|haan ji|ha karo|haan karo|ok|okay|kar do|kardo|karo|yes karo)$/.test(word);
+    const no = /^(n|no|na+|nahi|nahin|nhi|mat karo|rehne do|cancel)$/.test(word);
+    if (yes || no) {
+      pushLog(session, { type: "you", text: message });
+      return decide(userId, { id: session.pending.id, approve: yes }, ctx);
+    }
+  }
 
   if (session.pending) {
     // A new message instead of an answer counts as No.

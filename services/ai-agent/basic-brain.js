@@ -6,6 +6,7 @@
 // gets a question or an example back, not a change.
 
 const { randomUUID } = require("crypto");
+const { normalise } = require("./words");
 
 const say = (text) => ({ stop_reason: "end_turn", content: [{ type: "text", text }] });
 const use = (name, input = {}) => ({ stop_reason: "tool_use", content: [{ type: "tool_use", id: `cmd_${randomUUID()}`, name, input }] });
@@ -40,7 +41,9 @@ const REASONS = [[/out of stock|stock (nahi|khatam)/, "out_of_stock"], [/fraud|f
 
 const SIZE = /(?:\bsize\s+)?\b(xxs|xs|s|m|l|xl|xxl|xxxl|[2-5]xl|free size)\b(?:\s+size)?/;
 const FILLER = new Set(
-  ("ka ki ke ko kaa se me mein main par pe aur and the a an of to for is it in on off mera meri mere apna wala wali wale karo kar kardo krdo kr do de dena dikhao dikha batao bata " +
+  ("muje mujhe mujko mujhko mane mne hame hamko humko hume sab sabhi sare saare saari sari sara all badha badhi badhe total pura puri pure poora poori pls yaar yar bro bhadve bhadva sir ji are arre oye ek baar jara zara kya kaise kaisa kaun kaunsa kaunse konsa konse which what how much many " +
+    "abhi abhi ke liye wo woh ye yeh is us isko usko iska uska unka unke inka jo jitne jitna jitni website shop store dukan ma na nu ni no aur bhi sirf only please thoda jaldi chahiye chaiye current latest new naye naya nayi recent dikhao check " +
+    "ka ki ke ko kaa se me mein main par pe aur and the a an of to for is it in on off mera meri mere apna wala wali wale karo kar kardo krdo kr do de dena dikhao dikha batao bata " +
     "show me set change badlo badal update price rate daam mrp stock quantity qty size product products item kitna kitni kitne hai hain he h rupees rupaye rs inr banao please pls plz bhai now ab " +
     "delete hatao hata band chalu best seller bestseller new arrival trending limited edition label tag details detail search dhundo wise colour color ho hona chahiye rakho rakh").split(" ")
 );
@@ -74,13 +77,23 @@ const productWords = (t) =>
 
 // Which kind of command is it? Returns { reply } to answer at once, { call } to run one tool, or
 // { find, then } to look something up first and decide with the live result.
-const parse = (raw) => {
-  const t = raw.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim();
+// `product` is the name given in answer to "Kaunsa product?"; it replaces the unclear one.
+const parse = (raw, product = "") => {
+  const typed = raw.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim();
+  // "check karo" means "show me", except for the site itself, where it means "test".
+  const t = normalise(typed)
+    .replace(/\b(website|sab kuch)\b(.*)\b(check|chek|chk)\b/, "$1$2test")
+    .replace(/\b(check|chek|chk)\b(.*)\bwebsite\b/, "test$2website")
+    .replace(/\b(check|chek|chk)(\s+karo)?\b/g, "dikhao")
+    .replace(/\bdikhao karo\b/g, "dikhao");
   const reply = (text) => ({ reply: text });
   const call = (name, input) => ({ call: [name, input] });
-  const changes = /\b(karo|kar|kardo|krdo|kr|set|change|badlo|update|delete|hatao|band|cancel|banao|create|add)\b/.test(t);
+  const changes = /\b(karo|set|change|badlo|badal|update|delete|hatao|band|chalu|cancel|banao|add|rakho)\b/.test(t);
 
-  if (/^(hi+|hello|hey|help|namaste|madad|kya kar sakte|kya karoge)\b/.test(t)) return reply(HELP);
+  if (/^(hi+|hello|hey|hii|namaste|ram ram|jay)\b/.test(typed) && typed.split(" ").length <= 3) return reply("Namaste! Bolo kya karna hai. Saare commands ke liye **help** likho.");
+  if (/^(help|madad|commands?)\b/.test(typed) || /\bkya kya? ?(kar|karega|karoge|kr) ?(sakt|sakte)?/.test(typed)) return reply(HELP);
+  if (/^(thanks?|thank you|shukriya|dhanyavaad|ok|okay|theek hai|thik hai|badhiya|mast|good|nice)\b/.test(typed) && !changes) return reply("Aur kuch karna ho to bolo.");
+  if (/\b(customers?|users?|grahak)\b/.test(t) && !/\border/.test(t)) return reply("Customers ki list Super Admin ke **Users** page par hai. Main orders aur products sambhalta hoon.");
   if (changes && NOT.test(t)) return reply("Theek hai, maine kuch nahi badla.");
 
   if (/\b(test|testing|jaanch)\b/.test(t)) return call("test_site");
@@ -95,9 +108,9 @@ const parse = (raw) => {
   }
 
   if (/\bcoupons?\b/.test(t)) {
-    const code = raw.match(/coupons?\s+(?:code\s+)?([A-Za-z0-9_-]{3,30})/i)?.[1];
-    const named = code && !/^(dikhao|dikha|list|batao|show|band|chalu|delete|banao|code|kitne|hatao|karo|sab|all|off)$/i.test(code) ? code.toUpperCase() : null;
-    const create = /\b(banao|bana|create|new|naya)\b/.test(t);
+    const code = raw.match(/(?:coupons?|coupan|cupon|kupon|coupen)\s+(?:code\s+)?([A-Za-z0-9_-]{3,30})/i)?.[1];
+    const named = code && !/^(code|kitne|hatao|sab|all|off|on|hai|he|ko|ka|ke|mujhe|muje|sare|saare)$/i.test(code) && !["dikhao", "band", "chalu", "delete", "banao", "karo"].includes(normalise(code.toLowerCase())) ? code.toUpperCase() : null;
+    const create = /\b(banao|bana|create|naya)\b/.test(t);
     if (!named) return changes ? reply("Coupon ka code bhi likho. Jaise: **Coupon SAVE10 band karo**.") : call("list_coupons");
     if (DELETE.test(t)) return call("delete_coupon", { code: named });
     if (create) {
@@ -130,7 +143,7 @@ const parse = (raw) => {
   }
 
   if (/\b(categories|category)\b/.test(t)) {
-    const name = raw.match(/category\s+(.+?)\s+(?:banao|bana do|create|add)\b/i)?.[1];
+    const name = raw.match(/category\s+(.+?)\s+(?:banao|banav|bana do|create|add)\b/i)?.[1];
     if (name) return call("save_category", { name: name.trim() });
     return changes && !/\bdikhao\b/.test(t) ? reply("Nayi category ke liye: **Category Jackets banao**. Baaki badlav Categories page par karo.") : call("list_categories");
   }
@@ -148,47 +161,58 @@ const parse = (raw) => {
       }
       return status ? call("move_order", { order: number, status }) : call("list_orders", { search: number });
     }
-    if (changes && !/\b(dikhao|dikha|batao|show|list)\b/.test(t)) return reply("Order number bhi likho. Jaise: **Order ORDER-NUMBER ko packed karo**.");
+    if (changes && !/\bdikhao\b/.test(t)) return reply("Order number bhi likho. Jaise: **Order ORDER-NUMBER ko packed karo**.");
     const when = period(t);
-    if (when?.label === "Kal") return call("list_orders", { since: when.from });
-    const wanted = /\bcancel/.test(t) ? "Cancelled" : /\b(pending|naye|new|processing|baaki)\b/.test(t) ? "Processing" : status;
+    if (when?.label === "Kal") return call("list_orders", { since: when.from, until: when.to });
+    const wanted = /\bcancel/.test(t) ? "Cancelled" : /\b(pending|processing|baaki|baki)\b/.test(t) ? "Processing" : status;
     return call("list_orders", { ...(when ? { since: when.from } : {}), ...(wanted ? { status: wanted } : {}) });
   }
 
-  if (/\b(sale|sales|bikri|revenue|kamai|business|dhandha|overview|report|analytics)\b/.test(t)) {
+  if (/\b(sale|overview|report|analytics|paisa|paise|hisab)\b/.test(t) || (!changes && /\bbest\s*seller\b/.test(t))) {
     const when = period(t) || { from: day(-29), to: day() };
     return call("shop_overview", { from: when.from, to: when.to });
   }
 
   const size = t.match(SIZE)?.[1]?.toUpperCase();
   const wantsStock = /\b(stock|quantity|qty|inventory)\b/.test(t);
-  if (wantsStock && !numbers(t).length && /\b(khatam|kam|low|khali|out|finish|kaunsa|konsa|kis)\b/.test(t)) return call("list_products", { max_stock: 3, limit: 30 });
+  if (wantsStock && !numbers(t).length && /\b(khatam|out|kaunsa|kaunse|konsa|konse|kis)\b/.test(t)) return call("list_products", { max_stock: 3, limit: 30 });
 
   // From here on it is about one product.
-  const flag = FLAGS.find(([re]) => re.test(t));
+  const flag = changes && FLAGS.find(([re]) => re.test(t));
   const wantsPrice = /\b(price|rate|daam|mrp)\b/.test(t);
-  const words = productWords(wantsStock && size ? t.replace(SIZE, " ") : t);
+  const words = product ? productWords(normalise(product.toLowerCase())) : productWords(wantsStock && size ? t.replace(SIZE, " ") : t);
   const one = (then) => ({ find: ["list_products", { search: words.join(" "), limit: 10 }], then: (data) => {
     const rows = list(data?.products);
-    if (!rows.length) return reply(`"${words.join(" ")}" naam ka product nahi mila. Naam check karo, ya sirf ek shabd likho, jaise **hoodie dikhao**.`);
+    if (!rows.length) return reply(`"${words.join(" ")}" naam ka product nahi mila. **Products dikhao** likho, sahi naam mil jayega.`);
+    // A guess (spelling, half a name) is never changed without checking the name first.
+    if (data.exact === false) return reply(`Kaunsa product? Shayad ye:\n${rows.slice(0, 8).map((p) => `• ${p.name}`).join("\n")}\nBas naam likh do.`);
     const exact = rows.filter((p) => String(p.name).toLowerCase() === words.join(" "));
     // Colours are searched too, so prefer the one product whose own name has every word.
     const named = rows.filter((p) => words.every((w) => String(p.name).toLowerCase().includes(w)));
     const pick = rows.length === 1 ? rows[0] : exact.length === 1 ? exact[0] : named.length === 1 && data.total === rows.length ? named[0] : null;
-    return pick ? then(pick) : reply(`Kaunsa product? Pura naam likho:\n${rows.map((p) => `• ${p.name}`).join("\n")}`);
+    return pick ? then(pick) : reply(`Kaunsa product? Bas naam likh do:\n${rows.map((p) => `• ${p.name}`).join("\n")}`);
   } });
 
-  if (/\bproducts?\b/.test(t) && !words.length && !changes) return call("list_products", { limit: 20 });
-  if (!words.length) return reply(wantsPrice || wantsStock || DELETE.test(t) ? "Product ka naam bhi likho. Jaise: **Black Hoodie ka price 1499 karo**." : HELP);
+  const everything = () => call("list_products", { limit: 100 });
+  const look = () => ({ find: ["list_products", { search: words.join(" "), limit: 30 }], then: (data) => {
+    const rows = list(data?.products);
+    if (rows.length) return reply(rows.length <= 5 ? rows.map(describeProduct).join("\n\n") : ANSWERS.list_products(data));
+    return /\b(products|stock|price|dikhao)\b/.test(t) ? everything() : reply(CONFUSED(raw));
+  } });
 
-  if (/\b(new|naya|add|banao)\b/.test(t) && /\bproduct\b/.test(t)) return reply("Naya product Admin ke **Products** page se jodo, wahan photo bhi lagti hai.");
+  if (/\b(new|naya|nayi|add|banao)\b/.test(typed) && changes && /\bproducts\b/.test(t)) return reply("Naya product Admin ke **Products** page se jodo, wahan photo bhi lagti hai.");
+  if (!words.length) {
+    if (!changes && (wantsPrice || wantsStock || /\b(products|dikhao)\b/.test(t))) return everything();
+    return reply(wantsPrice || wantsStock || flag || DELETE.test(t) ? "Kaunsa product? Bas naam likh do." : CONFUSED(raw));
+  }
   if (DELETE.test(t) || (/\bhatao\b/.test(t) && !flag && !wantsStock && !wantsPrice)) return one((p) => call("delete_product", { slug: p.slug }));
   if (flag) return one((p) => call("update_product", { slug: p.slug, [flag[1]]: !OFF.test(t) }));
 
   if (wantsPrice) {
     const all = numbers(t);
-    if (!all.length && !changes) return one((p) => reply(describeProduct(p)));
-    if (RELATIVE.test(t)) return reply("Naya price seedha rupaye mein likho. Jaise: **Black Hoodie ka price 1499 karo**.");
+    if (!all.length && !changes) return look();
+    if (!all.length) return reply("Naya price kitna? Jaise: **Black Hoodie ka price 1499 karo**.");
+    if (RELATIVE.test(typed)) return reply("Naya price seedha rupaye mein likho. Jaise: **Black Hoodie ka price 1499 karo**.");
     const after = (re) => Number(t.replace(/(\d),(?=\d)/g, "$1").match(re)?.[1]) || null;
     const mrp = after(/\bmrp\s*(?:ko\s*|ka\s*)?(?:₹|rs\.?)?\s*(\d+)\b/);
     const price = after(/\b(?:price|rate|daam)\s*(?:ko\s*|ka\s*)?(?:₹|rs\.?)?\s*(\d+)\b/);
@@ -200,8 +224,8 @@ const parse = (raw) => {
 
   if (wantsStock) {
     const all = numbers(t);
-    if (!all.length && !changes) return one((p) => reply(describeProduct(p)));
-    if (RELATIVE.test(t) || all.length !== 1) return reply("Kul stock ek number mein likho. Jaise: **Black Hoodie size M ka stock 20 karo**.");
+    if (!all.length && !changes) return look();
+    if (RELATIVE.test(typed) || all.length !== 1) return reply("Kul stock ek number mein likho. Jaise: **Black Hoodie size M ka stock 20 karo**.");
     return one((p) => {
       const sizes = [...new Set(list(p.sizes).map((v) => v.size))];
       if (!size && list(p.sizes).length > 1) return reply(`Kaunsa size? ${p.name} mein ye hain: ${sizes.join(", ")}. Jaise: **${p.name} size ${sizes[0]} ka stock ${all[0]} karo**.`);
@@ -216,12 +240,11 @@ const parse = (raw) => {
     });
   }
 
-  if (changes) return reply(`Ye samajh nahi aaya. ${HELP}`);
-  return { find: ["list_products", { search: words.join(" "), limit: 10 }], then: (data) => {
-    const rows = list(data?.products);
-    return reply(rows.length ? rows.map(describeProduct).join("\n\n") : `Ye samajh nahi aaya. ${HELP}`);
-  } };
+  return changes ? reply(CONFUSED(raw)) : look();
 };
+
+// Short on purpose: repeating the whole command list at every misunderstanding helps nobody.
+const CONFUSED = (raw) => `"${raw.trim().slice(0, 60)}" samajh nahi aaya. Kya karna hai: **products**, **orders**, **stock**, **price**, **sale** ya **site test**? Saare commands ke liye **help** likho.`;
 
 const describeProduct = (p) =>
   `**${p.name}**: ${rupees(p.price)} (MRP ${rupees(p.mrp)}), stock ${p.stock}\n${list(p.sizes).map((v) => `${v.size} / ${v.color}: ${v.stock}`).join(", ")}`;
@@ -239,7 +262,7 @@ const ANSWERS = {
   list_orders: (r) =>
     lines(`**${r.total} orders**${r.total > list(r.orders).length ? ` (naye ${r.orders.length} dikha raha hoon)` : ""}:`, list(r.orders).map((o) => `**${o.orderNumber}** ${o.customer || ""}, ${rupees(o.total)}, ${o.status}, ${o.payment} ${o.paymentStatus}`), "Koi order nahi mila."),
   list_products: (r) =>
-    lines(`**${r.total} products**:`, list(r.products).map((p) => `**${p.name}** ${rupees(p.price)}, stock ${p.stock} (${list(p.sizes).map((v) => `${v.size} ${v.color}: ${v.stock}`).join(", ")})`), "Aisa koi product nahi mila."),
+    lines(`**${r.total} products**${r.total > list(r.products).length ? ` (pehle ${r.products.length})` : ""}:`, list(r.products).map((p) => `**${p.name}** ${rupees(p.price)}, stock ${p.stock}${p.low ? ` (${p.low})` : ""}`), "Koi product nahi mila."),
   shop_overview: (r) => {
     const s = r.summary || r.totals || r.current || r;
     return [
@@ -260,12 +283,28 @@ const lastCommand = (messages) => {
   return -1;
 };
 
+// When the last answer was a question ("Kaunsa product?", "Kaunsa size?"), a short message is the
+// answer to it, so it is read together with the command that caused the question.
+const ASKED = /^(Kaunsa (product|size|colour)\?|Cancel ka reason|Naya price kitna)/;
+const commandAt = (messages, at) => {
+  const text = messages[at].content;
+  const before = messages[at - 1]?.content;
+  const question = Array.isArray(before) ? before.find((b) => b.type === "text")?.text.match(ASKED)?.[0] : null;
+  const own = /\b(dikhao|orders?|products|coupons?|banners?|test|sale|help|price|stock|delete|karo)\b/.test(normalise(text.toLowerCase()));
+  if (!question || text.trim().split(/\s+/).length > 7 || (own && !question.startsWith("Cancel"))) return { text };
+  const previous = lastCommand(messages.slice(0, at));
+  if (previous < 0) return { text };
+  const asked = commandAt(messages, previous);
+  return question.includes("product") ? { ...asked, product: text } : { ...asked, text: `${asked.text} ${text}` };
+};
+
 const toReply = (step) => (step.reply ? say(step.reply) : use(...step.call));
 
 // Same contract as one Claude API request: the whole chat in, the next step out.
 const think = async (messages) => {
   const at = lastCommand(messages);
-  const step = parse(messages[at].content);
+  const command = commandAt(messages, at);
+  const step = parse(command.text, command.product);
   const after = messages.slice(at + 1);
   if (!after.length) return step.find ? use(...step.find) : toReply(step);
 
@@ -280,7 +319,15 @@ const think = async (messages) => {
     data = null;
   }
   if (step.find && after.length === 2) return data === null ? say("List bahut badi hai. Naam thoda pura likho.") : toReply(step.then(data));
-  if (ANSWERS[call.name]) return say(data === null ? "List bahut badi hai. Thoda chhota sawal poocho." : ANSWERS[call.name](data));
+  if (ANSWERS[call.name]) {
+    if (data === null) return say("Jawab padh nahi paya. Dobara try karo.");
+    // For "what is running out", say which sizes.
+    if (call.name === "list_products" && call.input.max_stock !== undefined) {
+      if (!data.total) return say("Sab theek hai, koi size khatam nahi ho raha.");
+      for (const p of data.products) p.low = list(p.sizes).filter((v) => v.stock <= call.input.max_stock).map((v) => `${v.size} ${v.color}: ${v.stock}`).join(", ");
+    }
+    return say(ANSWERS[call.name](data));
+  }
   return say("**Ho gaya.** Badlav save ho gaya hai.");
 };
 
