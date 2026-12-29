@@ -8,6 +8,7 @@
 const { randomUUID } = require("crypto");
 const { byName, riskOf, definitions } = require("./tools");
 const basicBrain = require("./basic-brain");
+const { answerWord } = require("./spoken");
 const { describeError } = require("../../utils/safe-log");
 
 const API_URL = "https://api.anthropic.com/v1/messages";
@@ -269,15 +270,20 @@ const sendMessage = (userId, text, ctx, { via } = {}) => {
   const session = getSession(userId);
   if (session.status === "working") throw httpError("The agent is still working. Wait for it to finish.", 409);
 
-  // Typing "haan" or "nahi" works like pressing the button.
+  // Saying or typing "haan" or "nahi" works like pressing the button.
   if (session.pending) {
-    const word = message.toLowerCase().replace(/[^a-z ]/g, "").trim();
-    const yes = /^(y|yes|ha+n?|haan ji|ha karo|haan karo|ok|okay|kar do|kardo|karo|yes karo)$/.test(word);
-    const no = /^(n|no|na+|nahi|nahin|nhi|mat karo|rehne do|cancel)$/.test(word);
-    if (yes || no) {
-      refuseVoice(session.pending, yes, via);
+    const answer = answerWord(message);
+    if (answer) {
+      refuseVoice(session.pending, answer === "yes", via);
       pushLog(session, { type: "you", text: message });
-      return decide(userId, { id: session.pending.id, approve: yes, via }, ctx);
+      return decide(userId, { id: session.pending.id, approve: answer === "yes", via }, ctx);
+    }
+    // Noise or half a sentence is not an answer: the card stays, nothing is done.
+    const unclear = !basicBrain.isCommand(message) && (!hasAi() || (via === "voice" && message.split(/\s+/).length <= 3));
+    if (unclear) {
+      pushLog(session, { type: "you", text: message });
+      pushLog(session, { type: "agent", text: "Samajh nahi aaya, isliye kuch nahi kiya. Card ke liye **haan** ya **nahi** bolo." });
+      return publicState(session);
     }
   }
 

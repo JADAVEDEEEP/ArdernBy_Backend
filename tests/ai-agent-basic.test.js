@@ -59,7 +59,7 @@ test("an unclear product, size or colour gets a question, never a change", async
     ["red hoodie size M ka stock 20 karo", /Kaunsa colour/],
     ["black hoodie size XXL ka stock 20 karo", /no size XXL/],
     ["order ARD-7-AB cancel karo", /reason/],
-    ["dragon polo ka price 2500 karo", /higher than MRP/],
+    ["dragon polo ka price 2500 karo", /MRP kitna/],
   ]) {
     const a = open();
     const state = await a.ask(command);

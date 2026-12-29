@@ -43,7 +43,8 @@ const allProducts = async (api) => {
   }
   return out;
 };
-const getProduct = async (api, slug) => (await api.get(`/api/products/${enc(slug)}`)).product;
+// Saving sends the whole product back, so it is always read fresh, never from the public page cache.
+const getProduct = async (api, slug) => (await api.get(`/api/products/${enc(slug)}?fresh=${Date.now()}`)).product;
 
 const getOrder = async (api, number) => {
   const wanted = String(number || "").replace(/^#/, "");
@@ -128,6 +129,10 @@ const cleanChanges = async (api, product, input) => {
     const best = Number(product.best_price);
     if (best === Number(product.price) || best > Number(changes.price)) changes.best_price = Number(changes.price);
   }
+  // MRP equal to the price means "no discount": it stays that way when the price goes up.
+  if (changes.price !== undefined && changes.mrp === undefined && Number(product.mrp) === Number(product.price) && Number(changes.price) > Number(product.mrp)) {
+    changes.mrp = Number(changes.price);
+  }
   const next = { ...product, ...changes };
   if (Number(next.mrp) > 0 && Number(next.price) > Number(next.mrp)) {
     throw bad(`Price ${rupees(next.price)} would be higher than MRP ${rupees(next.mrp)}. Change the MRP too.`);
@@ -156,7 +161,7 @@ const variantsWith = (product, updates) => {
     if (!Number.isInteger(stock) || stock < 0) throw bad("Stock must be a whole number of 0 or more.");
     const hits = next.filter((v) => same(v.size, u.size) && (!u.color || same(v.color, u.color)));
     if (hits.length > 1) throw bad(`Size ${u.size} comes in several colours. Say which colour.`);
-    if (!hits.length) throw bad(`${product.name} has no size ${u.size}${u.color ? ` in ${u.color}` : ""}.`);
+    if (!hits.length) throw bad(`${product.name} has no size ${u.size}${u.color ? ` in ${u.color}` : ""}. It has ${[...new Set(next.map((v) => v.size))].join(", ") || "no sizes"}.`);
     rows.push({ label: `${hits[0].size} / ${hits[0].color}`, from: String(hits[0].inventory), to: String(stock) });
     hits[0].inventory = stock;
   }
@@ -251,7 +256,9 @@ const TOOLS = [
         (p) => (!i.category || same(p.category_slug, i.category)) && (i.max_stock === undefined || list(p.variants).some((v) => Number(v.inventory) <= Number(i.max_stock)))
       );
       const shown = rows.slice(0, cap(i.limit, 20, 100));
-      ctx?.card?.(productsCard(shown, rows.length));
+      const card = productsCard(shown, rows.length);
+      // `choose` comes from the free brain when it may have to ask "Kaunsa product?".
+      ctx?.card?.(card && i.choose && (rows.length > 1 || !found.exact) ? { ...card, numbered: true } : card);
       return { total: rows.length, exact: found.exact, products: shown.map(shortProduct) };
     },
   },

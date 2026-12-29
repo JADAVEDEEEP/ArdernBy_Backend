@@ -6,7 +6,8 @@
 // gets a question or an example back, not a change.
 
 const { randomUUID } = require("crypto");
-const { normalise } = require("./words");
+const { closeTo, normalise } = require("./words");
+const { heard, sizeKey, answerWord, choiceNumber } = require("./spoken");
 
 const say = (text) => ({ stop_reason: "end_turn", content: [{ type: "text", text }] });
 const use = (name, input = {}) => ({ stop_reason: "tool_use", content: [{ type: "tool_use", id: `cmd_${randomUUID()}`, name, input }] });
@@ -39,12 +40,13 @@ const FLAGS = [[/\bbest\s*seller\b/, "best_seller", "best seller"], [/\bnew\s*ar
 const STATUSES = [[/\bconfirm(ed)?\b/, "Confirmed"], [/\bpack(ed)?\b/, "Packed"], [/\b(ship|shipped|dispatch|dispatched)\b/, "Shipped"], [/\bdeliver(ed)?\b/, "Delivered"], [/\breturn(ed)?\b/, "Returned"]];
 const REASONS = [[/out of stock|stock (nahi|khatam)/, "out_of_stock"], [/fraud|fake/, "suspected_fraud"], [/address|pata/, "address_issue"], [/payment/, "payment_issue"], [/customer|grahak/, "customer_request"]];
 
-const SIZE = /(?:\bsize\s+)?\b(xxs|xs|s|m|l|xl|xxl|xxxl|[2-5]xl|free size)\b(?:\s+size)?/;
+const SIZE = /(?:\bsize\s+)?(?<!['\w-])\b(xxs|xs|s|m|l|xl|xxl|xxxl|[2-5]xl|free size)\b(?:\s+size)?/;
 const FILLER = new Set(
   ("muje mujhe mujko mujhko mane mne hame hamko humko hume sab sabhi sare saare saari sari sara all badha badhi badhe total pura puri pure poora poori pls yaar yar bro bhadve bhadva sir ji are arre oye ek baar jara zara kya kaise kaisa kaun kaunsa kaunse konsa konse which what how much many " +
     "abhi abhi ke liye wo woh ye yeh is us isko usko iska uska unka unke inka jo jitne jitna jitni website shop store dukan ma na nu ni no aur bhi sirf only please thoda jaldi chahiye chaiye current latest new naye naya nayi recent dikhao check " +
     "ka ki ke ko kaa se me mein main par pe aur and the a an of to for is it in on off mera meri mere apna wala wali wale karo kar kardo krdo kr do de dena dikhao dikha batao bata " +
     "show me set change badlo badal update price rate daam mrp stock quantity qty size product products item kitna kitni kitne hai hain he h rupees rupaye rs inr banao please pls plz bhai now ab " +
+    "dijiye dijiyega dena kariye kijiye kariyega laga lagao lagana rupay rupaya rupaiye can could you want would like it be should will put give isse use hello haan matlab theek mein bolo sun suno " +
     "delete hatao hata band chalu best seller bestseller new arrival trending limited edition label tag details detail search dhundo wise colour color ho hona chahiye rakho rakh").split(" ")
 );
 
@@ -79,7 +81,7 @@ const productWords = (t) =>
 // { find, then } to look something up first and decide with the live result.
 // `product` is the name given in answer to "Kaunsa product?"; it replaces the unclear one.
 const parse = (raw, product = "") => {
-  const typed = raw.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim();
+  const typed = heard(raw).toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim();
   // "check karo" means "show me", except for the site itself, where it means "test".
   const t = normalise(typed)
     .replace(/\b(website|sab kuch)\b(.*)\b(check|chek|chk)\b/, "$1$2test")
@@ -180,17 +182,20 @@ const parse = (raw, product = "") => {
   // From here on it is about one product.
   const flag = changes && FLAGS.find(([re]) => re.test(t));
   const wantsPrice = /\b(price|rate|daam|mrp)\b/.test(t);
-  const words = product ? productWords(normalise(product.toLowerCase())) : productWords(wantsStock && size ? t.replace(SIZE, " ") : t);
-  const one = (then) => ({ find: ["list_products", { search: words.join(" "), limit: 10 }], then: (data) => {
+  const words = typeof product === "string" && product ? productWords(normalise(heard(product).toLowerCase())) : productWords(wantsStock && size ? t.replace(SIZE, " ") : t);
+  // `product.slug`: the owner already pointed at one of the numbered cards.
+  const one = (then) => ({ find: ["list_products", { search: product.slug || words.join(" "), limit: 10, choose: true }], then: (data) => {
     const rows = list(data?.products);
+    const chosen = product.slug && rows.find((p) => p.slug === product.slug);
+    if (chosen) return then(chosen);
     if (!rows.length) return reply(`"${words.join(" ")}" naam ka product nahi mila. **Products dikhao** likho, sahi naam mil jayega.`);
     // A guess (spelling, half a name) is never changed without checking the name first.
-    if (data.exact === false) return reply("Kaunsa product? Shayad inme se koi. Card dabao ya naam likh do.");
+    if (data.exact === false) return reply(rows.length === 1 ? `Kaunsa product? Shayad ${rows[0].name}, haan bolo ya sahi naam bolo.` : `Kaunsa product? Shayad inme se koi, 1 se ${rows.length} tak number ya naam bolo.`);
     const exact = rows.filter((p) => String(p.name).toLowerCase() === words.join(" "));
     // Colours are searched too, so prefer the one product whose own name has every word.
     const named = rows.filter((p) => words.every((w) => String(p.name).toLowerCase().includes(w)));
     const pick = rows.length === 1 ? rows[0] : exact.length === 1 ? exact[0] : named.length === 1 && data.total === rows.length ? named[0] : null;
-    return pick ? then(pick) : reply("Kaunsa product? Card dabao ya naam likh do.");
+    return pick ? then(pick) : reply(`Kaunsa product? 1 se ${rows.length} tak number bolo, ya naam.`);
   } });
 
   const everything = () => call("list_products", { limit: 100 });
@@ -201,9 +206,9 @@ const parse = (raw, product = "") => {
   } });
 
   if (/\b(new|naya|nayi|add|banao)\b/.test(typed) && changes && /\bproducts\b/.test(t)) return reply("Naya product Admin ke **Products** page se jodo, wahan photo bhi lagti hai.");
-  if (!words.length) {
+  if (!words.length && !product.slug) {
     if (!changes && (wantsPrice || wantsStock || /\b(products|dikhao)\b/.test(t))) return everything();
-    return reply(wantsPrice || wantsStock || flag || DELETE.test(t) ? "Kaunsa product? Bas naam likh do." : CONFUSED(raw));
+    return reply(wantsPrice || wantsStock || flag || DELETE.test(t) ? "Kaunsa product? Bas naam bolo." : CONFUSED(raw));
   }
   if (DELETE.test(t) || (/\bhatao\b/.test(t) && !flag && !wantsStock && !wantsPrice)) return one((p) => call("delete_product", { slug: p.slug }));
   if (flag) return one((p) => call("update_product", { slug: p.slug, [flag[1]]: !OFF.test(t) }));
@@ -216,27 +221,32 @@ const parse = (raw, product = "") => {
     const after = (re) => Number(t.replace(/(\d),(?=\d)/g, "$1").match(re)?.[1]) || null;
     const mrp = after(/\bmrp\s*(?:ko\s*|ka\s*)?(?:₹|rs\.?)?\s*(\d+)\b/);
     const price = after(/\b(?:price|rate|daam)\s*(?:ko\s*|ka\s*)?(?:₹|rs\.?)?\s*(\d+)\b/);
-    if (mrp && price && all.length === 2) return one((p) => call("update_product", { slug: p.slug, price, mrp }));
+    if (mrp && all.length === 2) return one((p) => call("update_product", { slug: p.slug, price: price || all.find((v) => v !== mrp) || mrp, mrp }));
     if (all.length !== 1) return reply("Sirf ek naya price likho. Jaise: **Black Hoodie ka price 1499 karo**.");
     const onlyMrp = /\bmrp\b/.test(t) && !/\b(price|rate|daam)\b/.test(t);
-    return one((p) => call("update_product", { slug: p.slug, [onlyMrp ? "mrp" : "price"]: all[0] }));
+    return one((p) => {
+      // Without a discount the MRP follows the price (tools.js). With one, only the owner knows the new MRP.
+      if (!onlyMrp && p.price < p.mrp && all[0] > p.mrp) return reply(`MRP kitna rakhna hai? Abhi ${rupees(p.mrp)} hai, naya price ${rupees(all[0])} us se zyada hai.`);
+      return call("update_product", { slug: p.slug, [onlyMrp ? "mrp" : "price"]: all[0] });
+    });
   }
 
   if (wantsStock) {
     const all = numbers(t);
     if (!all.length && !changes) return look();
+    if (!all.length && !RELATIVE.test(typed)) return reply("Kitna stock rakhna hai? Ek number bolo.");
     if (RELATIVE.test(typed) || all.length !== 1) return reply("Kul stock ek number mein likho. Jaise: **Black Hoodie size M ka stock 20 karo**.");
     return one((p) => {
       const sizes = [...new Set(list(p.sizes).map((v) => v.size))];
       if (!size && list(p.sizes).length > 1) return reply(`Kaunsa size? ${p.name} mein ye hain: ${sizes.join(", ")}. Jaise: **${p.name} size ${sizes[0]} ka stock ${all[0]} karo**.`);
       const wanted = size || sizes[0];
-      const hits = list(p.sizes).filter((v) => String(v.size).toUpperCase() === String(wanted).toUpperCase());
+      const hits = list(p.sizes).filter((v) => sizeKey(v.size) === sizeKey(wanted));
       // "red hoodie" is a name, not a choice of colour: look for the colour in what is left.
       const rest = t.replace(String(p.name).toLowerCase(), " ");
       const named = hits.filter((v) => rest.includes(String(v.color).toLowerCase()));
       const chosen = hits.length > 1 && named.length === 1 ? named[0].color : undefined;
       if (hits.length > 1 && !chosen) return reply(`Kaunsa colour? ${hits.map((v) => v.color).join(", ")}. Command mein colour bhi likho.`);
-      return call("set_stock", { slug: p.slug, sizes: [{ size: wanted, ...(chosen ? { color: chosen } : {}), stock: all[0] }] });
+      return call("set_stock", { slug: p.slug, sizes: [{ size: hits[0]?.size ?? wanted, ...(chosen ? { color: chosen } : {}), stock: all[0] }] });
     });
   }
 
@@ -278,17 +288,65 @@ const lastCommand = (messages) => {
 
 // When the last answer was a question ("Kaunsa product?", "Kaunsa size?"), a short message is the
 // answer to it, so it is read together with the command that caused the question.
-const ASKED = /^(Kaunsa (product|size|colour)\?|Cancel ka reason|Naya price kitna)/;
+const ASKED = /^(Kaunsa (product|size|colour)\?|Cancel ka reason|Naya price kitna|MRP kitna|Kitna stock)/;
+const SHOP_WORD = /\b(dikhao|orders?|products|coupons?|banners?|test|sale|help|price|stock|delete|announcement|category|categories|reviews?|returns?|cancel)\b/;
+/** Is this a command of its own, or only a few words said in between? */
+const isCommand = (text) => {
+  const t = normalise(heard(text).toLowerCase());
+  return SHOP_WORD.test(t) || FLAGS.some(([re]) => re.test(t)) || (/\b(karo|banao|band|chalu)\b/.test(t) && productWords(t).length > 0);
+};
+
+// The numbered cards the owner was last shown.
+const choicesBefore = (messages, at) => {
+  for (let i = at - 1; i > 0; i -= 1) {
+    const result = Array.isArray(messages[i].content) && messages[i].role === "user" ? messages[i].content[0] : null;
+    if (result?.type !== "tool_result") continue;
+    const call = messages[i - 1].content.find?.((b) => b.type === "tool_use");
+    if (call?.name !== "list_products" || !call.input.choose || result.is_error) return [];
+    try {
+      return list(JSON.parse(result.content).products);
+    } catch {
+      return [];
+    }
+  }
+  return [];
+};
+// "pehla wala", "number two", "green wala" or a plain "haan" to the only card.
+const choose = (text, rows) => {
+  if (!rows.length) return null;
+  const n = choiceNumber(text);
+  if (n !== null) return { slug: rows.at(n < 0 ? n : n - 1)?.slug, tooFar: n > rows.length ? rows.length : 0 };
+  if (rows.length === 1 && answerWord(text) === "yes") return { slug: rows[0].slug };
+  const words = productWords(normalise(text.toLowerCase()));
+  if (!words.length) return null;
+  const hits = rows.filter((p) => {
+    const own = `${p.name} ${list(p.sizes).map((v) => v.color).join(" ")}`.toLowerCase().split(/[^a-z0-9]+/);
+    return words.every((w) => own.some((o) => closeTo(w, o)));
+  });
+  return hits.length === 1 ? { slug: hits[0].slug } : null;
+};
+
 const commandAt = (messages, at) => {
   const text = messages[at].content;
   const before = messages[at - 1]?.content;
   const question = Array.isArray(before) ? before.find((b) => b.type === "text")?.text.match(ASKED)?.[0] : null;
-  const own = /\b(dikhao|orders?|products|coupons?|banners?|test|sale|help|price|stock|delete|karo)\b/.test(normalise(text.toLowerCase()));
-  if (!question || text.trim().split(/\s+/).length > 7 || (own && !question.startsWith("Cancel"))) return { text };
+  if (!question || text.trim().split(/\s+/).length > 9) return { text };
   const previous = lastCommand(messages.slice(0, at));
   if (previous < 0) return { text };
-  const asked = commandAt(messages, previous);
-  return question.includes("product") ? { ...asked, product: text } : { ...asked, text: `${asked.text} ${text}` };
+  const asked = () => ({ ...commandAt(messages, previous), tooFar: 0 });
+  if (question.includes("product")) {
+    const choice = choose(text, choicesBefore(messages, at));
+    if (choice?.tooFar) return { ...asked(), tooFar: choice.tooFar };
+    if (choice?.slug) return { ...asked(), product: { slug: choice.slug } };
+  }
+  // "medium karo" and "1599 karo" are answers too, although "karo" alone starts many commands.
+  const answersSize = question.includes("size") && SIZE.test(heard(`size ${text}`)) && !SHOP_WORD.test(normalise(text.toLowerCase()));
+  const answersMrp = question.startsWith("MRP") && !/\b(stock|delete|dikhao)\b/.test(normalise(text.toLowerCase()));
+  if (isCommand(text) && !question.startsWith("Cancel") && !answersSize && !answersMrp) return { text };
+  if (question.includes("product")) return { ...asked(), product: text };
+  const { text: first, ...rest } = asked();
+  if (question.startsWith("MRP")) return { ...rest, text: `${first} mrp ${text.replace(/\b(mrp|price)\b/gi, " ").trim()}` };
+  return { ...rest, text: `${first} ${text}` };
 };
 
 const toReply = (step) => (step.reply ? say(step.reply) : use(...step.call));
@@ -297,6 +355,7 @@ const toReply = (step) => (step.reply ? say(step.reply) : use(...step.call));
 const think = async (messages) => {
   const at = lastCommand(messages);
   const command = commandAt(messages, at);
+  if (command.tooFar) return say(`Kaunsa product? Sirf ${command.tooFar} card hain. 1 se ${command.tooFar} tak number bolo.`);
   const step = parse(command.text, command.product);
   const after = messages.slice(at + 1);
   if (!after.length) return step.find ? use(...step.find) : toReply(step);
@@ -322,4 +381,4 @@ const think = async (messages) => {
   return say("**Ho gaya.** Badlav save ho gaya hai.");
 };
 
-module.exports = { think, parse, HELP };
+module.exports = { think, parse, isCommand, HELP };
