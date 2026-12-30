@@ -1,0 +1,32 @@
+# Looks for known holes in the packages. The AI Agent's website analysis reads the four numbers from
+# this run's public notice, so no key or write access is needed.
+name: npm audit
+
+on:
+  push:
+    branches: [ai-agent, main]
+    paths: [package-lock.json, .github/workflows/npm-audit.yml]
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Count
+        run: |
+          npm audit --omit=dev --package-lock-only --json > audit.json || true
+          node -e '
+            const v = JSON.parse(require("fs").readFileSync("audit.json", "utf8")).metadata?.vulnerabilities;
+            if (!v) { console.error("npm audit gave no result"); process.exit(1); }
+            console.log(`::notice title=npm-audit::critical=${v.critical} high=${v.high} moderate=${v.moderate} low=${v.low}`);
+          '

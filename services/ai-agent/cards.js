@@ -60,4 +60,12 @@ const listCard = (title, rows, total = rows.length, numbered = rows.length > 1) 
       }
     : null;
 
-module.exports = { productsCard, ordersCard, salesCard, listCard, photoOf, withoutContacts };
+// The website analysis. `fixes` is how many of a problem's fixes are still open; the page only shows the button.
+const analysisCard = (r) => ({
+  type: "analysis", at: r.at, saved: r.saved, scores: r.scores, checks: r.checks, areas: r.areas, pendingTotal: r.pendingTotal,
+  problems: r.problems.map((p) => ({ id: p.id, area: p.area, severity: p.severity, title: p.title, detail: withoutContacts(p.detail).slice(0, 400), why: p.why, how: p.how, fixes: p.fixes.length, fixed: false })),
+  pending: r.pending.map((p) => ({ title: p.title, count: p.count, detail: withoutContacts(p.detail), open: p.open })),
+  notChecked: r.notChecked.map((c) => ({ area: c.area, title: c.title, detail: withoutContacts(c.detail) })),
+});
+
+module.exports = { analysisCard, productsCard, ordersCard, salesCard, listCard, photoOf, withoutContacts };

@@ -1,5 +1,5 @@
 const authorizeRoles = (...allowedRoles) => {
-  return (req, res, next) => {
+  const check = (req, res, next) => {
     if (!req.user) {
       return res.status(401).json({
         success: false,
@@ -16,6 +16,8 @@ const authorizeRoles = (...allowedRoles) => {
 
     next();
   };
+  check.roles = allowedRoles; // read by services/ai-agent/route-guard.js
+  return check;
 };
 
 module.exports = {

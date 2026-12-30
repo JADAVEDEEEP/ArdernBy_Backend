@@ -14,8 +14,9 @@
 const { canTransition } = require("../../utils/order-state");
 const reasons = require("../../utils/reasons");
 const { closeTo } = require("./words");
-const { productsCard, ordersCard, salesCard, listCard, photoOf, withoutContacts } = require("./cards");
+const { analysisCard, productsCard, ordersCard, salesCard, listCard, photoOf, withoutContacts } = require("./cards");
 const shopTools = require("./shop-tools");
+const { compareReports, slim } = require("./analysis-score");
 
 const enc = encodeURIComponent;
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -372,6 +373,38 @@ const TOOLS = [
     description: "Tests the whole live shop: server, products, prices, photos, every page, login protection and the customer's bag. Takes about a minute. Report failed and skipped checks honestly.",
     input_schema: schema(),
     run: (api, i, ctx) => ctx.testSite(),
+  },
+  {
+    name: "analyse_site", risk: "read",
+    description: "Analyses the owner's whole website, read only: security, speed, shop, SEO and pending work, with fixed scores out of 100. A null score means not checked. Each problem may carry `fixes`: the tool, the coupon code or product slug (`key`) and the field to change.",
+    input_schema: schema(),
+    run: async (api, i, ctx) => {
+      const report = await ctx.analyseSite();
+      // Saved through the admin API like everything else (and so in the audit log).
+      report.saved = await api.post("/api/admin/site-reports", { report: slim(report) }).then(() => true, () => false);
+      ctx.keepReport?.(report);
+      ctx.card?.(analysisCard(report));
+      const { areas, at, ...rest } = report;
+      return { ...rest, problems: report.problems.map((p) => ({ ...p, fixes: p.fixes.slice(0, 5) })) };
+    },
+  },
+  {
+    name: "compare_analysis", risk: "read", description: "What changed between the last two website analyses.", input_schema: schema(),
+    run: async (api, i, ctx) => {
+      const saved = await api.get("/api/admin/site-reports").then((d) => list(d.reports), () => null);
+      // Without the saved results: the ones of this chat.
+      const reports = saved || list(ctx.reports?.());
+      if (reports.length < 2) return { have: reports.length };
+      const [now, before] = reports;
+      const c = compareReports(now.report, before.report);
+      const areas = { security: "Security", speed: "Speed", shop: "Shop", seo: "SEO", overall: "Overall" };
+      const moved = (a, b) => (a === null || b === null ? "Not checked" : a === b ? "Same" : b > a ? `Up ${b - a}` : `Down ${a - b}`);
+      ctx.card?.(listCard("What changed", [
+        ...Object.entries(c.scores).map(([k, s]) => ({ title: areas[k], status: moved(s.from, s.to), tone: s.from === null || s.to === null || s.from === s.to ? "neutral" : s.to > s.from ? "success" : "error", lines: [`${s.from ?? "Not checked"} to ${s.to ?? "Not checked"}`] })),
+        ...c.fixed.map((p) => ({ title: p.title, status: "Solved", tone: "success" })), ...c.added.map((p) => ({ title: p.title, status: "New problem", tone: "error" })),
+      ], undefined, false));
+      return { have: 2, since: before.createdAt, ...c };
+    },
   },
 
   // routine

@@ -26,7 +26,8 @@ const HELP = `Mujhe aise bolo:
 • Review 2 hide karo / Return 1 approve karo
 • Announcement badlo / Support email badlo / Settings dikhao
 • Orders page kholo
-• Is hafte ki sale batao / Stock kahan khatam hai / Pura site test karo`;
+• Is hafte ki sale batao / Stock kahan khatam hai / Pura site test karo
+• Puri website ka analysis karo / Pichli baar se kya badla`;
 
 const OFF = /\b(off|band|bandh|hatao|hata|disable|remove|stop)\b/;
 const ON = /\b(on|chalu|shuru|chalao|enable|start|activate)\b/;
@@ -75,6 +76,30 @@ const oneProduct = (product, words, then) => ({ find: ["list_products", { search
   return pick ? then(pick) : reply(`Kaunsa product? 1 se ${rows.length} tak number bolo, ya naam.`);
 } });
 
+const ANALYSE = /\b(anal[iy][sz]\w*|analisis|enal[iy]s\w*|vishleshan)\b/;
+
+// "Number 2 fix karo", "fix karo": a problem of the last website analysis. It becomes the ordinary command
+// for that change, so the usual question, Yes / No card and save follow.
+const FIX = /\b(fix|fiks|repair|solve|(?:theek|thik) (?:karo|kar do|kardo|karna|kar))\b/;
+const fixIn = (text, report) => {
+  const low = heard(text).toLowerCase().replace(/[.!?,]/g, " ");
+  if (!FIX.test(low)) return null;
+  if (!report) return { answer: "Pehle **puri website ka analysis karo** bolo, phir problem ka number bolo." };
+  const { problems } = report;
+  if (!problems.length) return { answer: "Analysis mein koi problem nahi mili." };
+  const said = low.replace(FIX, " ").replace(/\b(problem|issue|isko|ise|iska|ye|yeh|sab|do|kar)\b/g, " ").trim();
+  const n = choiceNumber(said);
+  if (n > problems.length) return { answer: `Sirf ${problems.length} problem hain. 1 se ${problems.length} tak number bolo.` };
+  if (said.replace(/\b(karo|please|ko|jaldi)\b/g, "").trim() && !n) return null;
+  const at = n ? (n < 0 ? problems.length : n) : problems.findIndex((p) => p.fixes.length) + 1;
+  const problem = problems[at - 1];
+  if (!problem) return { answer: "Jo awaaz se theek ho sakta tha wo ho gaya. Baaki ka tarika card par likha hai." };
+  if (problem.fixed) return { answer: `Number ${at} pehle hi theek ho chuka hai.` };
+  const [fix] = problem.fixes;
+  if (!fix) return { answer: `Number ${at} awaaz se theek nahi hota. Tarika card par likha hai.`, open: problem.open };
+  return { text: fix.text, ...(fix.slug ? { product: { slug: fix.slug } } : {}) };
+};
+
 // Which kind of command is it? Returns { reply } to answer at once, { call } to run one tool, or
 // { find, then } to look something up first and decide with the live result.
 // `product` is the name given in answer to "Kaunsa product?"; it replaces the unclear one.
@@ -110,6 +135,10 @@ const parse = (raw, product = "", from = {}) => {
 
   if (answer === null && value === null && !product && answerWord(said)) return reply("Abhi haan ya nahi ke liye kuch nahi hai. Kya karna hai?");
 
+  if (value === null && !product) {
+    if (/\bkya (kya )?badl[aei]\b|\b(pichl[aie]|last)\b.*\b(badl[aei]|badlav|chang(e|ed|es)|fark|farak|compare)\b/.test(typed)) return call("compare_analysis");
+    if ((ANALYSE.test(typed) && !/\b(sale|orders?|products)\b/.test(t)) || (/\bwebsite\b/.test(t) && /\b(security|score|seo|speed)\b/.test(t))) return call("analyse_site");
+  }
   if (/\btest\b/.test(t) && !/\breturns?\b/.test(t)) return call("test_site");
 
   const pickProduct = (words) => (then) => oneProduct(product, words, then);
@@ -238,6 +267,20 @@ const ANSWERS = {
   list_reviews: (r) => count(r.pagination?.total ?? list(r.reviews).length, "review"),
   list_returns: (r) => count(r.pagination?.total ?? list(r.returns).length, "return"),
   get_settings: () => "Ye rahi store settings.",
+  analyse_site: (r) => {
+    const n = (v) => (v === null ? "check nahi hua" : `**${v}**`);
+    const top = r.problems.slice(0, 3).map((p) => p.title);
+    return `Security ${n(r.scores.security)}, Speed ${n(r.scores.speed)}, Shop ${n(r.scores.shop)}, SEO ${n(r.scores.seo)}. Kul score ${n(r.scores.overall)}, 100 mein se.\n` +
+      `${r.checks.ran} mein se ${r.checks.passed} check theek, ${r.notChecked.length} check nahi hue.\n` +
+      (top.length ? `${lines("Sabse zaroori:", top, "")}\n` : "Koi problem nahi mili.\n") +
+      `**${r.pendingTotal}** kaam baaki hain.\nAchha score ka matlab ye nahi ki site hack nahi ho sakti.${r.saved ? "" : "\nYe result save nahi hua."}`;
+  },
+  compare_analysis: (r) => {
+    if (r.have < 2) return r.have ? "Abhi ye pehla result hai. Agli baar analysis ke baad bata paunga kya badla." : "Koi pichla result nahi hai. **Puri website ka analysis karo** bolo.";
+    const { from, to } = r.scores.overall;
+    const score = from === null || to === null ? "Kul score compare nahi ho sakta" : from === to ? `Kul score wahi hai, ${to}` : `Kul score ${from} se ${to} ho gaya`;
+    return `${score}. ${r.fixed.length} problem theek hui, ${r.added.length} nayi aayi.`;
+  },
 };
 
 const lastCommand = (messages) => {
@@ -256,11 +299,11 @@ const asksNow = (messages, at) => {
 };
 /** Is the agent waiting for the answer to its own question? */
 const openQuestion = (messages) => Boolean(asksNow(messages, messages.length));
-const SHOP_WORD = /\b(dikhao|orders?|products|coupons?|banners?|test|sale|help|price|stock|delete|announcement|category|categories|reviews?|returns?|cancel)\b/;
+const SHOP_WORD = /\b(dikhao|orders?|products|coupons?|banners?|test|sale|help|price|stock|delete|announcement|category|categories|reviews?|returns?|cancel|fix)\b/;
 /** Is this a command of its own, or only a few words said in between? */
 const isCommand = (text) => {
   const t = normalise(heard(text).toLowerCase());
-  return SHOP_WORD.test(t) || FLAGS.some(([re]) => re.test(t)) || (/\b(karo|banao|band|chalu)\b/.test(t) && productWords(t).length > 0);
+  return SHOP_WORD.test(t) || ANALYSE.test(t) || /\bkya badla\b/.test(text.toLowerCase()) || FLAGS.some(([re]) => re.test(t)) || (/\b(karo|banao|band|chalu)\b/.test(t) && productWords(t).length > 0);
 };
 
 const KIND_OF = { list_products: "product", list_orders: "order", list_banners: "banner", list_drops: "drop", list_reviews: "review", list_returns: "return", list_coupons: "coupon", list_categories: "category" };
@@ -335,10 +378,10 @@ const short = (text, answer) => {
   const [main, ...kept] = text.split(" :: ");
   return [`${main} ; ${answer.replace(/ ?(::|;) ?/g, " ").trim()}`, ...kept].join(" :: ");
 };
-const commandAt = (messages, at) => {
+const commandAt = (messages, at, report) => {
   const text = messages[at].content.replace(/ (::|;) /g, " ");
   const question = asksNow(messages, at);
-  const fresh = () => pointed(messages, at, text) || { text };
+  const fresh = () => fixIn(text, report) || pointed(messages, at, text) || { text };
   if (!question) return fresh();
   const previous = lastCommand(messages.slice(0, at));
   if (previous < 0) return fresh();
@@ -346,7 +389,7 @@ const commandAt = (messages, at) => {
   if (!question.startsWith("Refund") && (DROP.test(text.trim()) || answerWord(text) === "no")) return { dropped: true };
   // "orders dikhao" and "products page kholo" are never what the owner wants written down.
   if (/\b(dikhao|kholo)$/.test(plain) && plain.split(" ").length <= 5 && !question.includes("product")) return fresh();
-  const asked = () => ({ ...commandAt(messages, previous), tooFar: 0 });
+  const asked = () => ({ ...commandAt(messages, previous, report), tooFar: 0 });
   if (VERBATIM.test(question)) {
     const { text: first, ...rest } = asked();
     return { ...rest, text: `${first.split(" :: ")[0]} :: ${text.trim()}` };
@@ -391,13 +434,15 @@ const commandAt = (messages, at) => {
 const toReply = (step) => (step.reply ? say(step.reply, step.open) : use(...step.call));
 
 // Same contract as one Claude API request: the whole chat in, the next step out.
-const think = async (messages) => {
+const think = async (messages, report = null) => {
   const at = lastCommand(messages);
-  const command = commandAt(messages, at);
+  const command = commandAt(messages, at, report);
   if (command.dropped) return say("Theek hai, chhod diya.");
   if (command.tooFar) return say(`Kaunsa ${command.kind}? Sirf ${command.tooFar} hain. 1 se ${command.tooFar} tak number bolo.`);
-  const step = parse(command.text, command.product, command.from);
   const after = messages.slice(at + 1);
+  // Once a fix is saved it is off the list, but its own answer is still to be given.
+  if (command.answer && !after.length) return say(command.answer, command.open);
+  const step = command.answer ? {} : parse(command.text, command.product, command.from);
   if (!after.length) return step.find ? use(...step.find) : toReply(step);
 
   const call = after.at(-2).content.find((b) => b.type === "tool_use");

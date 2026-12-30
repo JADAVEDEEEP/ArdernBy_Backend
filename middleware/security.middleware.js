@@ -70,7 +70,7 @@ const rateLimit = ({ windowMs, max, message, keyFn, name, store }) => {
   const id = name || `auto${(limiterSequence += 1)}`;
   const scope = `${id}:${windowMs}:${max}:`;
 
-  return async (req, res, next) => {
+  const limiter = async (req, res, next) => {
     const key = keyFn
       ? keyFn(req)
       : req.ip || req.socket?.remoteAddress || "unknown";
@@ -92,6 +92,8 @@ const rateLimit = ({ windowMs, max, message, keyFn, name, store }) => {
 
     return next();
   };
+  limiter.isRateLimit = true; // read by services/ai-agent/route-guard.js
+  return limiter;
 };
 
 // Counts per signed-in account (falls back to IP), for use after authentication.

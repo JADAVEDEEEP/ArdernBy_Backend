@@ -152,6 +152,9 @@ adminRouter.get("/newsletter/campaigns/:id/report.csv", superAdminOnly, exportLi
 // so it has no extra powers; changes wait for a Yes / No (services/ai-agent).
 const aiAgent = require("../controller/ai-agent.controller");
 const agentLimiter = rateLimit({ name: "ai-agent", windowMs: 60 * 1000, max: 15, keyFn: perUser, message: "Too many messages. Please wait a moment." });
+// Saved results of the website analysis: scores and check names only.
+adminRouter.get("/site-reports", aiAgent.listReports);
+adminRouter.post("/site-reports", writeLimiter, aiAgent.saveReport);
 adminRouter.get("/agent", aiAgent.state);
 adminRouter.post("/agent/message", agentLimiter, aiAgent.message);
 adminRouter.post("/agent/decision", agentLimiter, aiAgent.decision);

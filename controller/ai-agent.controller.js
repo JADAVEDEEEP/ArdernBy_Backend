@@ -1,6 +1,9 @@
 const agent = require("../services/ai-agent/agent");
 const { createApi } = require("../services/ai-agent/api-client");
 const { runSiteTest, loadTestUser, signTestToken } = require("../services/ai-agent/site-test");
+const { runAnalysis } = require("../services/ai-agent/site-analysis");
+const siteReports = require("../services/site-report.service");
+const audit = require("../services/audit.service");
 const { poolPromise } = require("../config/sql");
 const { publicMessage } = require("../utils/public-error");
 const { describeError } = require("../utils/safe-log");
@@ -10,6 +13,16 @@ const localApi = () => `http://127.0.0.1:${Number(process.env.PORT) || 5000}`;
 const context = (req) => ({
   fetchImpl: fetch,
   api: createApi({ headers: req.headers }),
+  analyseSite: async (api) => {
+    const customer = await loadTestUser(await poolPromise);
+    return runAnalysis({
+      api,
+      // The public address when it is known, so that HTTPS and headers are seen as a visitor sees them.
+      apiUrl: process.env.API_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || localApi(),
+      siteUrl: process.env.ANALYSIS_SITE_URL || process.env.SITE_URL,
+      customerToken: customer ? signTestToken(customer) : null,
+    });
+  },
   testSite: async (onCheck) =>
     runSiteTest({
       apiUrl: localApi(),
@@ -40,7 +53,16 @@ const photo = (req, res) => {
   }
 };
 
+const saveReport = handler(async (req) => {
+  const { id, report } = await siteReports.save(req.body?.report, req.user.id);
+  await audit.record({ req, action: "analysis.save", resourceType: "site_report", resourceId: id, after: { scores: report.scores, checks: report.checks } });
+  return { id };
+});
+const listReports = handler(async (req) => ({ reports: await siteReports.list(req.query.limit) }));
+
 module.exports = {
+  saveReport,
+  listReports,
   photo,
   addPhotos: handler((req) => agent.addPhotos(req.user.id, req.files)),
   removePhoto: handler((req) => agent.removePhoto(req.user.id, String(req.params.id))),
