@@ -20,7 +20,7 @@ const HELP = `Mujhe aise bolo:
 • Aaj ke orders dikhao / Order 4 7 1 2 ko packed karo / Order 4 7 1 2 cancel karo
 • Black Hoodie dikhao / Black Hoodie ka price 1499 karo / size M ka stock 20 karo
 • Black Hoodie ka fabric badlo / size XXL add karo / Black Hoodie delete karo
-• Naya product add karo
+• Product badalna hai / Naya product add karo
 • Coupon banao / Coupon SAVE10 band karo
 • Banner 1 band karo / Drop 2 live karo / Category Jackets banao
 • Review 2 hide karo / Return 1 approve karo
@@ -58,6 +58,13 @@ const period = (t) => {
 const numbers = (t) => [...t.replace(/(\d),(?=\d)/g, "$1").matchAll(/(?<![\w-])(?:₹|rs\.?\s*)?(\d+(?:\.\d+)?)(?![\w-])/g)].map((m) => Number(m[1]));
 const productWords = (t) =>
   t.replace(/[₹,?!:"()]/g, " ").replace(/\.(\s|$)/g, " ").split(/\s+/).filter((w) => w && !FILLER.has(w) && !/^\d+(\.\d+)?$/.test(w));
+
+// "Product badalna hai", "Black Hoodie edit karo": a change is wanted, but not yet which one.
+const EDIT = /\b(badlo|change|update|edit|modify|sudharo|sudharna)\b/;
+const EDIT_WORDS = /\b(edit|modify|sudharo|sudharna|kuch|cheez|chij|details?|jankari)\b/g;
+const wantsEdit = (t) => EDIT.test(t) && !/\d/.test(t) && !/\b(sale|website|settings?|theme|password|orders?|coupons?|banners?|drops?|reviews?|returns?|announcement|category|categories|price|mrp|stock)\b/.test(t) && !FLAGS.some(([re]) => re.test(t));
+// The answer to "... mein kya badalna hai?" starts with what is to change.
+const FACT = /^(?:(?:iska|iski|iske|isme|uska|uski|naya|nayi|sirf|bas)\s+)*(?:price|best price|mrp|stock|naam|name|category|fabric|material|description|sizes?|colou?rs?|fit|fitting|coverage|tags?|wash ?care|photos?|images?|best\s*seller|new\s*arrival|trending|limited|(?:xxs|xs|s|m|l|xl|xxl|xxxl)\s+(?:ka|ko|mein)\b)/;
 
 // Finds the one product that is meant. `product` is what the owner answered to "Kaunsa product?": a name,
 // or { slug } of the card they pointed at.
@@ -154,6 +161,11 @@ const parse = (raw, product = "", from = {}) => {
     rules.announcementRule(about) || (product ? null : rules.settingRule(about) || rules.couponRule(about) || rules.bannerRule(about) || rules.dropRule(about) || rules.reviewRule(about) || rules.returnRule(about) || rules.orderRule(about)) ||
     (productsCategory ? null : rules.categoryRule(about)) || rules.productText(about) || rules.productSizes(about);
   if (step) return step;
+  if (value === null && wantsEdit(t)) {
+    if (/\b(photos?|images?|tasveer)\b/.test(t)) return { reply: "Photo awaaz se nahi badalti. Products page khol raha hoon.", open: "/admin/products" };
+    const ask = /\b(sizes?|colou?rs?)\b/.test(t) ? "Jaise **size XXL add karo** ya **size S hatao**." : "**Price**, **MRP**, **stock**, **naam**, **category**, **fabric**, **description** ya **size**? Doosra product ho to uska naam bolo.";
+    return one(t.replace(EDIT_WORDS, " ").replace(/\b(sizes?|colou?rs?)\b/g, " "), (p) => ({ ...reply(`${p.name} mein kya badalna hai? ${ask}`), slug: p.slug }));
+  }
   if (/\brefunds?\b/.test(t)) return { reply: "Refund main nahi karta. Returns page khol raha hoon.", open: "/admin/returns" };
 
   if (/\b(sale|overview|report|analytics|paisa|paise|hisab)\b/.test(t) || (!changes && /\bbest\s*seller\b/.test(t))) {
@@ -290,7 +302,7 @@ const lastCommand = (messages) => {
 
 // When the last answer was a question ("Kaunsa product?", "Kaunsa size?"), a short message is the
 // answer to it, so it is read together with the command that caused the question.
-const ASKED = /^(Bolo, |Kaunsa (product|size|colour|banner|drop|review|return|coupon|category|alert)\?|Cancel ka reason|Naya price kitna|MRP kitna|Kitna (stock|discount)|Har size ke liye|Kab tak chalega|Coupon ka code bolo|Category ka naam bolo|Order number\?|Tracking number|Kaisi condition|Refund milega|(Banner|Drop|Coupon|Category) mein kya)/;
+const ASKED = /^(Bolo, |Kaunsa (product|size|colour|banner|drop|review|return|coupon|category|alert)\?|Cancel ka reason|Naya price kitna|MRP kitna|Kitna (stock|discount)|Har size ke liye|Kab tak chalega|Coupon ka code bolo|Category ka naam bolo|Order number\?|Tracking number|Kaisi condition|Refund milega|(Banner|Drop|Coupon|Category) mein kya|.{1,200} mein kya badalna hai\?)/;
 const VERBATIM = /^(Bolo, |Cancel ka reason)/;
 const DROP = /^(cancel|rehne do|rahne do|chhod do|chhodo|chod do|jane do|kuch nahi)( karo| kar do)?[.!]?$/i;
 const asksNow = (messages, at) => {
@@ -329,6 +341,22 @@ const lastList = (messages, at) => {
 const choicesBefore = (messages, at) => {
   const shown = lastList(messages, at);
   return shown?.kind === "product" ? shown.rows : [];
+};
+// The product last shown alone or changed: "product badalna hai" is about that one.
+const PRODUCT_TOOLS = new Set(["get_product", "update_product", "set_stock", "add_sizes", "remove_sizes"]);
+const openProduct = (messages, at) => {
+  for (let i = at - 1; i > 0; i -= 1) {
+    const result = Array.isArray(messages[i].content) && messages[i].role === "user" ? messages[i].content[0] : null;
+    if (result?.type !== "tool_result") continue;
+    const call = messages[i - 1].content.find?.((b) => b.type === "tool_use");
+    if (PRODUCT_TOOLS.has(call?.name)) return call.input?.slug || null;
+    if (call?.name === "delete_product" || call?.name === "create_product") return null;
+    if (call?.name === "list_products") {
+      const rows = choicesBefore(messages, i + 1);
+      return rows.length === 1 ? rows[0].slug : null;
+    }
+  }
+  return null;
 };
 const orderNumber = (row) => row.number || row.order_number || row.orderNumber || row.order;
 
@@ -381,7 +409,15 @@ const short = (text, answer) => {
 const commandAt = (messages, at, report) => {
   const text = messages[at].content.replace(/ (::|;) /g, " ");
   const question = asksNow(messages, at);
-  const fresh = () => fixIn(text, report) || pointed(messages, at, text) || { text };
+  const fresh = () => {
+    const fix = fixIn(text, report);
+    if (fix) return fix;
+    const row = pointed(messages, at, text);
+    if (row) return row;
+    const t = normalise(heard(text).toLowerCase().replace(/[.!?]+$/, ""));
+    const slug = wantsEdit(t) && !productWords(t.replace(EDIT_WORDS, " ").replace(/\b(photos?|images?|sizes?|colou?rs?)\b/g, " ")).length ? openProduct(messages, at) : null;
+    return slug ? { text, product: { slug } } : { text };
+  };
   if (!question) return fresh();
   const previous = lastCommand(messages.slice(0, at));
   if (previous < 0) return fresh();
@@ -390,6 +426,16 @@ const commandAt = (messages, at, report) => {
   // "orders dikhao" and "products page kholo" are never what the owner wants written down.
   if (/\b(dikhao|kholo)$/.test(plain) && plain.split(" ").length <= 5 && !question.includes("product")) return fresh();
   const asked = () => ({ ...commandAt(messages, previous, report), tooFar: 0 });
+  if (question.endsWith("mein kya badalna hai?")) {
+    if (FACT.test(plain)) {
+      const before = asked();
+      const slug = before.product?.slug || parse(before.text, before.product).then?.(lastList(messages, at)?.data)?.slug;
+      const verb = /\b(karo|badlo|change|update|set|add|jodo|hatao|remove|rakho|band)\b/.test(plain);
+      const bare = /^\S+( ?(price|care|seller|arrival))?$/.test(plain) && !FLAGS.some(([re]) => re.test(plain));
+      if (slug) return { text: verb ? text : `${text.replace(/[.!?]+$/, "")} ${bare ? "badlo" : "karo"}`, product: { slug } };
+    }
+    return isCommand(text) || wantsEdit(plain) ? fresh() : { text: "product badlo", product: text };
+  }
   if (VERBATIM.test(question)) {
     const { text: first, ...rest } = asked();
     return { ...rest, text: `${first.split(" :: ")[0]} :: ${text.trim()}` };

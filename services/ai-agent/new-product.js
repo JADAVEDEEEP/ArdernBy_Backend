@@ -147,7 +147,7 @@ const setField = async (d, step, text, api) => {
   }
   if (step === "colours") {
     const colours = coloursFrom(text);
-    if (!colours.length || colours.some((c) => c.length > 40 || /\d/.test(c))) return { ask: "Kaunsa colour? Jaise **Black** ya **Black aur White**." };
+    if (!colours.length || colours.some((c) => c.length > 30 || /\d/.test(c))) return { ask: "Kaunsa colour? Jaise **Black** ya **Black aur White**." };
     f.colours = colours;
     return { said: `Colour ${colours.join(", ")}.` };
   }
@@ -155,7 +155,7 @@ const setField = async (d, step, text, api) => {
   if (step === "fabric") {
     const fabric = titled(trimmed(text));
     if (!fabric) return { ask: "Fabric kya hai? Ya **skip** bolo." };
-    f.fabric = fabric.slice(0, 120);
+    f.fabric = fabric.slice(0, 50);
     return { said: `Fabric ${f.fabric}.` };
   }
   if (step === "description") {

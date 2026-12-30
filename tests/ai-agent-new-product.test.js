@@ -214,3 +214,16 @@ test("what starts the talk, and what does not", () => {
   for (const t of ["naya product add karo", "Nayi product jodo", "ek naya product banana hai", "new product", "add a new product", "product add karo", "mujhe naya product add karna hai"]) assert.ok(starts(t), t);
   for (const t of ["products dikhao", "naye products dikhao", "product ko trending karo", "naya product ka price 999 karo", "black hoodie mein size XL add karo", "naya coupon banao"]) assert.ok(!starts(t), t);
 });
+
+test("a new product never sends null for a column that must have a value, with or without photos", async () => {
+  const tool = require("../services/ai-agent/tools").TOOLS.find((t) => t.name === "create_product");
+  const input = { name: "Plain Tee", price: 1200, mrp: 1300, sizes: [{ size: "M", color: "Black", stock: 5 }] };
+  const sent = [];
+  const api = { post: async (_path, body) => { sent.push(body); return { product: { id: "x", name: "Plain Tee", variants: [], images: [] } }; } };
+  await tool.run(api, input);
+  await tool.run(api, input, { photos: [{ buffer: Buffer.from("x"), type: "image/png", name: "a.png" }] });
+  for (const key of ["category_label", "fit", "fabric", "coverage", "tags"]) {
+    assert.equal(sent[0][key], "", key);
+    assert.equal(sent[1].get(key), "", `${key} with photos`);
+  }
+});

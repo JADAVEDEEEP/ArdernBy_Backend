@@ -480,7 +480,9 @@ const TOOLS = [
       const draft = extra?.draft;
       const slug = draft?.slug || `${slugify(i.name)}-${Date.now().toString(36).slice(-4)}`;
       if (draft) draft.slug = slug;
-      const body = { ...productBody({}, { best_price: Number(i.price), ...changes }), id: slug, slug, rating: 0, review_count: 0, variants: list(i.sizes).map((v) => ({ size: v.size, color: v.color, inventory: Number(v.stock) })) };
+      // These columns cannot be null: an answer that was not given is saved as empty text, as on the Products page.
+      const blank = { category_label: "", fit: "", fabric: "", coverage: "", tags: "" };
+      const body = { ...productBody(blank, { best_price: Number(i.price), ...changes }), id: slug, slug, rating: 0, review_count: 0, variants: list(i.sizes).map((v) => ({ size: v.size, color: v.color, inventory: Number(v.stock) })) };
       const photos = list(extra?.photos);
       if (!photos.length) return shortProduct((await api.post("/api/products", body)).product);
 

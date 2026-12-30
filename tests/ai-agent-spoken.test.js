@@ -166,3 +166,51 @@ test("yes, no and choices are read strictly", () => {
   for (const t of ["haan nahi", "haan products dikhao", "ok 1599", "", "hai", "karo price"]) assert.equal(answerWord(t), null, t);
   for (const [t, want] of [["pehle wala", 1], ["the first one", 1], ["number 3", 3], ["teesra wala karo", 3], ["ek", 1], ["dragon", null], ["1499", null], ["price 2", null], ["aakhri", -1]]) assert.equal(choiceNumber(t), want, t);
 });
+
+test("\"product badalna hai\" asks which product and what, then makes the change", async () => {
+  const body = async (...lines) => {
+    const a = open();
+    const s = await a.say(...lines);
+    assert.ok(s.pending, `${lines.join(" > ")}: ${a.last()}`);
+    await a.say("haan");
+    return a.writes.at(-1);
+  };
+  const shown = open();
+  await shown.say("dragon guardian dikhao", "product badalna hai");
+  assert.match(shown.last(), /^Dragon Guardian Oversized T-Shirt mein kya badalna hai\?/);
+  for (const start of ["product badalna hai", "product edit karna hai", "isko change karna hai", "mujhe product update karna hai"]) {
+    const w = await body("dragon guardian dikhao", start, "price", "1499");
+    assert.deepEqual([w.path, w.body.price], ["/api/products/id-dragon-guardian", 1499], start);
+  }
+  assert.equal((await body("dragon guardian dikhao", "product badalna hai", "price chaudah sau ninyanve")).body.price, 1499);
+  assert.equal((await body("koi polo badalna hai", "naam badlo", "Koi Fish Polo")).body.name, "Koi Fish Polo");
+  assert.equal((await body("koi polo edit karo", "fabric cotton")).body.fabric, "Cotton");
+  assert.equal((await body("koi polo edit karo", "best seller")).body.best_seller, true);
+
+  const none = open();
+  await none.say("product badalna hai");
+  assert.match(none.last(), /^Kaunsa product\?/);
+  await none.say("racing club", "doosra");
+  assert.match(none.last(), /mein kya badalna hai\?/);
+  await none.say("mrp 1999", "haan");
+  assert.deepEqual([none.writes[0].path, none.writes[0].body.mrp], ["/api/products/id-racing-green", 1999]);
+
+  const stock = open();
+  await stock.say("dragon guardian dikhao", "product badalna hai", "stock", "bees", "medium", "haan");
+  assert.equal(stock.writes[0]?.body.variants[1].inventory, 20, stock.last());
+
+  const other = await body("dragon guardian dikhao", "product badalna hai", "dragon polo", "price 1299");
+  assert.equal(other.path, "/api/products/id-dragon-polo");
+  const full = await body("dragon guardian dikhao", "product badalna hai", "dragon polo ka price 1299 karo");
+  assert.equal(full.path, "/api/products/id-dragon-polo");
+
+  const photo = open();
+  await photo.say("dragon guardian dikhao", "product badalna hai", "photo");
+  assert.match(photo.last(), /Photo awaaz se nahi badalti/);
+  const size = open();
+  await size.say("dragon guardian dikhao", "product badalna hai", "size");
+  assert.match(size.last(), /size XXL add karo/);
+  const no = open();
+  await no.say("dragon guardian dikhao", "product badalna hai", "nahi");
+  assert.equal(no.writes.length, 0);
+});
