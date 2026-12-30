@@ -39,7 +39,7 @@ const corsOptions = () => {
     // (With CORS_ORIGINS unset none of this applies: credentials are never allowed to "any site".)
     credentials: true,
     allowedHeaders: ["Content-Type", "Authorization", "X-Auth-Mode", "X-CSRF-Token", "Idempotency-Key"],
-    maxAge: 600,
+    maxAge: 7200, // browsers ask permission (an extra round trip) once per 2 hours, not every 10 minutes
   };
 };
 

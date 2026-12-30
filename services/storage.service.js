@@ -1,35 +1,35 @@
 const cloudinary = require("../config/cloudinary");
 
+// All photos upload at the same time; the returned list keeps the order they were chosen in.
 const uploadProductImages = async (files) => {
-  const uploadedImages = [];
+  const results = await Promise.allSettled(
+    files.map(
+      (file) =>
+        new Promise((resolve, reject) => {
+          const stream = cloudinary.uploader.upload_stream(
+            { folder: "ardenby/products", resource_type: "image" },
+            (error, result) => (error ? reject(error) : resolve(result))
+          );
+          stream.end(file.buffer);
+        })
+    )
+  );
 
-  for (const file of files) {
-    const result = await new Promise((resolve, reject) => {
-      const stream = cloudinary.uploader.upload_stream(
-        {
-          folder: "ardenby/products",
-          resource_type: "image",
-        },
-        (error, result) => {
-          if (error) {
-            reject(error);
-          } else {
-            resolve(result);
-          }
-        }
-      );
-
-      stream.end(file.buffer);
-    });
-
-    uploadedImages.push({
-      url: result.secure_url,
-      publicId: result.public_id,
-      originalName: file.originalname,
-    });
+  const failed = results.find((r) => r.status === "rejected");
+  if (failed) {
+    await Promise.all(
+      results
+        .filter((r) => r.status === "fulfilled")
+        .map((r) => cloudinary.uploader.destroy(r.value.public_id).catch(() => {}))
+    );
+    throw failed.reason;
   }
 
-  return uploadedImages;
+  return results.map((r, i) => ({
+    url: r.value.secure_url,
+    publicId: r.value.public_id,
+    originalName: files[i].originalname,
+  }));
 };
 
 const uploadReviewImages = async (files) => {

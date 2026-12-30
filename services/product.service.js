@@ -334,6 +334,51 @@ const assertStock = (value, label) => {
 
 // options.memberDrop: only drop.service sets it. Anything a client sends in the body is ignored,
 // so the normal "Add Product" API can never create a drop (or a drop a shop product).
+// The API and the database are far apart, so every query costs a long round trip. The admin
+// writes below therefore check everything first, then run independent steps together.
+
+// Multipart forms send "false" as text, which is truthy: read flags explicitly.
+const flag = (value) => (value === true || value === 1 || value === "true" || value === "1" ? 1 : 0);
+
+const cloudinaryPublicId = (url) => {
+  const uploadIndex = String(url || "").indexOf("/upload/");
+  if (uploadIndex === -1) return null;
+  const publicId = url.substring(uploadIndex + 8).replace(/^v\d+\//, "");
+  const dot = publicId.lastIndexOf(".");
+  return dot === -1 ? publicId : publicId.substring(0, dot);
+};
+
+// Image clean-up in Cloudinary never blocks (or fails) the admin's save.
+const removeCloudImages = (publicIds) => {
+  for (const publicId of publicIds.filter(Boolean)) {
+    Promise.resolve()
+      .then(() => deleteProductImage(publicId))
+      .catch((error) => console.error("Cloudinary image delete failed:", describeError(error)));
+  }
+};
+
+const insertImages = async (pool, productId, uploaded) => {
+  if (!uploaded.length) return;
+  await pool.execute(
+    `INSERT INTO product_images (id, product_id, image_url, sort_order, is_primary, created_at)
+     VALUES ${uploaded.map(() => "(?, ?, ?, ?, ?, UTC_TIMESTAMP(6))").join(", ")}`,
+    uploaded.flatMap((image, i) => [randomUUID(), productId, image.url, i, i === 0 ? 1 : 0])
+  );
+};
+
+// One statement for all rows. Lists are ordered by created_at, so each row gets a slightly
+// later time to keep the order the admin typed.
+const insertVariants = async (pool, productId, rows) => {
+  if (!rows.length) return;
+  await pool.execute(
+    `INSERT INTO product_variants (id, product_id, size, color, inventory, sku, created_at, updated_at)
+     VALUES ${rows
+       .map((_, i) => `(?, ?, ?, ?, ?, ?, DATE_ADD(UTC_TIMESTAMP(6), INTERVAL ${i} MICROSECOND), UTC_TIMESTAMP(6))`)
+       .join(", ")}`,
+    rows.flatMap((v) => [v.id, productId, v.size, v.color, Number(v.inventory), v.sku || null])
+  );
+};
+
 const createProduct = async (product, files = [], actor = null, options = {}) => {
   const memberDrop = options.memberDrop === true;
   const pool = await poolPromise;
@@ -395,9 +440,12 @@ const createProduct = async (product, files = [], actor = null, options = {}) =>
     }
   }
 
-  // ==========================================
-  // CHECK DUPLICATE PRODUCT
-  // ==========================================
+  for (const variant of parsedVariants) {
+    if (!variant.size || !variant.color || variant.inventory === undefined) {
+      throw new Error("Each variant requires size, color and inventory.");
+    }
+    assertStock(variant.inventory, "Variant inventory");
+  }
 
   const [existingRows] = await pool.execute(
     `
@@ -413,9 +461,8 @@ const createProduct = async (product, files = [], actor = null, options = {}) =>
     throw new Error("Product with this ID or slug already exists.");
   }
 
-  // ==========================================
-  // CREATE PRODUCT
-  // ==========================================
+  // Photos first: if an upload fails, no half-made product is left behind.
+  const uploadedImages = files.length > 0 ? await uploadProductImages(files) : [];
 
   await pool.execute(
     `
@@ -494,138 +541,52 @@ const createProduct = async (product, files = [], actor = null, options = {}) =>
       fabric_details || null,
       wash_care || null,
       tags,
-      best_seller ? 1 : 0,
-      new_arrival ? 1 : 0,
-      trending ? 1 : 0,
-      limited_edition ? 1 : 0,
+      flag(best_seller),
+      flag(new_arrival),
+      flag(trending),
+      flag(limited_edition),
       inventory,
     ]
   );
 
-  // ==========================================
-  // UPLOAD PRODUCT IMAGES
-  // ==========================================
+  const newVariants = parsedVariants.map((variant) => ({ ...variant, id: randomUUID() }));
 
-  if (files.length > 0) {
-    const uploadedImages = await uploadProductImages(files);
+  await Promise.all([
+    insertImages(pool, id, uploadedImages),
+    insertVariants(pool, id, newVariants),
+  ]);
 
-    for (let i = 0; i < uploadedImages.length; i++) {
-      const image = uploadedImages[i];
+  const totalStock = newVariants.reduce((sum, v) => sum + Math.max(0, Number(v.inventory)), 0);
 
-      await pool.execute(
-        `
-          INSERT INTO product_images
-          (
-            id,
-            product_id,
-            image_url,
-            sort_order,
-            is_primary,
-            created_at
-          )
-          VALUES
-          (
-            ?,
-            ?,
-            ?,
-            ?,
-            ?,
-            UTC_TIMESTAMP(6)
-          )
-        `,
-        [
-          randomUUID(),
-          id,
-          image.url,
-          i,
-          i === 0 ? 1 : 0,
-        ]
-      );
-    }
-  }
+  const [created] = await Promise.all([
+    getProductBySlug(slug, { memberDrop }),
+    inventoryHistory.syncProductStock(pool, id),
+    ...newVariants.map((variant) =>
+      inventoryHistory.record(pool, {
+        productId: id,
+        variantId: variant.id,
+        previous: 0,
+        next: Number(variant.inventory),
+        reason: "Initial stock when the product was created",
+        source: "initial_stock",
+        referenceType: "product",
+        referenceId: id,
+        actorId: actor?.id || null,
+        dedupeKey: `initial_stock:${variant.id}`,
+      })
+    ),
+    actor
+      ? audit.record({
+          actor,
+          action: "product.create",
+          resourceType: "product",
+          resourceId: id,
+          after: { slug, name, price, mrp, best_price, inventory: totalStock },
+        })
+      : null,
+  ]);
 
-  // ==========================================
-  // CREATE PRODUCT VARIANTS
-  // ==========================================
-
-  for (const variant of parsedVariants) {
-    if (
-      !variant.size ||
-      !variant.color ||
-      variant.inventory === undefined
-    ) {
-      throw new Error(
-        "Each variant requires size, color and inventory."
-      );
-    }
-
-    assertStock(variant.inventory, "Variant inventory");
-
-    const newVariantId = randomUUID();
-
-    await pool.execute(
-      `
-        INSERT INTO product_variants
-        (
-          id,
-          product_id,
-          size,
-          color,
-          inventory,
-          sku,
-          created_at,
-          updated_at
-        )
-        VALUES
-        (
-          ?,
-          ?,
-          ?,
-          ?,
-          ?,
-          ?,
-          UTC_TIMESTAMP(6),
-          UTC_TIMESTAMP(6)
-        )
-      `,
-      [
-        newVariantId,
-        id,
-        variant.size,
-        variant.color,
-        Number(variant.inventory),
-        variant.sku || null,
-      ]
-    );
-
-    await inventoryHistory.record(pool, {
-      productId: id,
-      variantId: newVariantId,
-      previous: 0,
-      next: Number(variant.inventory),
-      reason: "Initial stock when the product was created",
-      source: "initial_stock",
-      referenceType: "product",
-      referenceId: id,
-      actorId: actor?.id || null,
-      dedupeKey: `initial_stock:${newVariantId}`,
-    });
-  }
-
-  await inventoryHistory.syncProductStock(pool, id);
-
-  if (actor) {
-    const created = await productSnapshot(pool, id);
-    await audit.record({
-      actor,
-      action: "product.create",
-      resourceType: "product",
-      resourceId: id,
-      after: { slug, name, price, mrp, best_price, inventory: created ? created.inventory : 0 },
-    });
-  }
-
-  return getProductBySlug(slug, { memberDrop });
+  return created;
 };
 
 // ==========================================
@@ -635,8 +596,6 @@ const createProduct = async (product, files = [], actor = null, options = {}) =>
 
 const updateProduct = async (id, product, files = [], actor = null) => {
   const pool = await poolPromise;
-
-  const beforeSnapshot = actor ? await productSnapshot(pool, id) : null;
 
   const {
     slug,
@@ -679,10 +638,35 @@ const updateProduct = async (id, product, files = [], actor = null) => {
     }
   }
 
-  const [existingRows] = await pool.execute(
-    "SELECT id, is_member_drop FROM products WHERE id = ? LIMIT 1",
-    [id]
-  );
+  for (const variant of parsedVariants || []) {
+    if (
+      !variant.size ||
+      !variant.color ||
+      variant.inventory === undefined ||
+      !Number.isFinite(Number(variant.inventory)) ||
+      Number(variant.inventory) < 0
+    ) {
+      throw new Error("Each variant requires size, color and valid inventory.");
+    }
+  }
+
+  const [beforeSnapshot, [existingRows], [existingVariants], [oldImages]] = await Promise.all([
+    actor ? productSnapshot(pool, id) : null,
+    pool.execute("SELECT id, is_member_drop FROM products WHERE id = ? LIMIT 1", [id]),
+    parsedVariants !== null
+      ? pool.execute(
+          `
+            SELECT id, size, color, inventory
+            FROM product_variants
+            WHERE product_id = ?
+          `,
+          [id]
+        )
+      : [[]],
+    files.length > 0
+      ? pool.execute("SELECT image_url FROM product_images WHERE product_id = ?", [id])
+      : [[]],
+  ]);
 
   if (existingRows.length === 0) {
     throw new Error("Product not found.");
@@ -698,6 +682,10 @@ const updateProduct = async (id, product, files = [], actor = null) => {
   assertMoney(price, "Price");
   assertMoney(mrp, "MRP");
   assertMoney(best_price, "Best price");
+
+  // Upload before touching anything: a failed upload leaves the product and its photos as they were.
+  const uploadedImages = files.length > 0 ? await uploadProductImages(files) : [];
+
   await pool.execute(
     `
       UPDATE products SET
@@ -741,250 +729,164 @@ const updateProduct = async (id, product, files = [], actor = null) => {
       fabric_details || null,
       wash_care || null,
       tags,
-      best_seller ? 1 : 0,
-      new_arrival ? 1 : 0,
-      trending ? 1 : 0,
-      limited_edition ? 1 : 0,
+      flag(best_seller),
+      flag(new_arrival),
+      flag(trending),
+      flag(limited_edition),
       id,
     ]
   );
 
-  // Update images only when new files are provided.
-  if (files.length > 0) {
-    const [oldImages] = await pool.execute(
-      "SELECT image_url FROM product_images WHERE product_id = ?",
-      [id]
-    );
-
-    for (const image of oldImages) {
-      try {
-        const url = image.image_url;
-        const uploadIndex = url.indexOf("/upload/");
-
-        if (uploadIndex !== -1) {
-          let publicId = url.substring(uploadIndex + 8);
-          publicId = publicId.replace(/^v\d+\//, "");
-
-          const extensionIndex = publicId.lastIndexOf(".");
-          if (extensionIndex !== -1) {
-            publicId = publicId.substring(0, extensionIndex);
-          }
-
-          await deleteProductImage(publicId);
-        }
-      } catch (error) {
-        console.error(
-          "Old Cloudinary image delete failed:",
-          describeError(error)
-        );
-      }
-    }
-
-    await pool.execute(
-      "DELETE FROM product_images WHERE product_id = ?",
-      [id]
-    );
-
-    const uploadedImages = await uploadProductImages(files);
-
-    for (let i = 0; i < uploadedImages.length; i++) {
-      await pool.execute(
-        `
-          INSERT INTO product_images
-            (id, product_id, image_url, sort_order, is_primary, created_at)
-          VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(6))
-        `,
-        [
-          randomUUID(),
-          id,
-          uploadedImages[i].url,
-          i,
-          i === 0 ? 1 : 0,
-        ]
-      );
-    }
-  }
+  // Replace images only when new files are provided.
+  const saveImages = async () => {
+    if (!uploadedImages.length) return;
+    await pool.execute("DELETE FROM product_images WHERE product_id = ?", [id]);
+    await insertImages(pool, id, uploadedImages);
+    removeCloudImages(oldImages.map((image) => cloudinaryPublicId(image.image_url)));
+  };
 
   // Update variants without replacing existing IDs.
-  if (parsedVariants !== null) {
-    const [existingVariants] = await pool.execute(
-      `
-        SELECT id, size, color, inventory
-        FROM product_variants
-        WHERE product_id = ?
-      `,
-      [id]
-    );
+  const saveVariants = async () => {
+    if (parsedVariants === null) return;
 
+    const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
     const processedIds = new Set();
+    const updates = [];
+    const additions = [];
+    const history = [];
+    const track = (variantId, previous, next, reason, source, dedupeKey) =>
+      history.push({
+        productId: id,
+        variantId,
+        previous,
+        next,
+        reason,
+        source,
+        referenceType: "product",
+        referenceId: id,
+        actorId: actor?.id || null,
+        ...(dedupeKey ? { dedupeKey } : {}),
+      });
 
     for (const variant of parsedVariants) {
-      if (
-        !variant.size ||
-        !variant.color ||
-        variant.inventory === undefined ||
-        !Number.isFinite(Number(variant.inventory)) ||
-        Number(variant.inventory) < 0
-      ) {
-        throw new Error(
-          "Each variant requires size, color and valid inventory."
+      const free = (item) => !processedIds.has(String(item.id));
+      const existing =
+        (variant.id &&
+          existingVariants.find((item) => String(item.id) === String(variant.id) && free(item))) ||
+        existingVariants.find(
+          (item) => same(item.size, variant.size) && same(item.color, variant.color) && free(item)
         );
-      }
-
-      let existing = variant.id
-        ? existingVariants.find(
-            (item) =>
-              String(item.id) === String(variant.id) &&
-              !processedIds.has(String(item.id))
-          )
-        : null;
-
-      if (!existing) {
-        existing = existingVariants.find(
-          (item) =>
-            String(item.size).toLowerCase() ===
-              String(variant.size).toLowerCase() &&
-            String(item.color).toLowerCase() ===
-              String(variant.color).toLowerCase() &&
-            !processedIds.has(String(item.id))
-        );
-      }
 
       if (existing) {
-        await pool.execute(
-          `
-            UPDATE product_variants SET
-              size = ?,
-              color = ?,
-              inventory = ?,
-              sku = ?,
-              updated_at = UTC_TIMESTAMP(6)
-            WHERE id = ? AND product_id = ?
-          `,
-          [
-            variant.size,
-            variant.color,
-            Number(variant.inventory),
-            variant.sku || null,
-            existing.id,
-            id,
-          ]
-        );
-
         processedIds.add(String(existing.id));
-
-        // The variant row was just set to this exact number, so the change is
-        // known without a second read. (Orders adjust stock on their own paths.)
-        await inventoryHistory.record(pool, {
-          productId: id,
-          variantId: existing.id,
-          previous: existing.inventory,
-          next: Number(variant.inventory),
-          reason: "Stock edited by admin",
-          source: "admin_edit",
-          referenceType: "product",
-          referenceId: id,
-          actorId: actor?.id || null,
-        });
+        updates.push({ existing, variant });
       } else {
-        const addedVariantId = randomUUID();
-
-        await pool.execute(
-          `
-            INSERT INTO product_variants
-              (id, product_id, size, color, inventory, sku,
-               created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
-          `,
-          [
-            addedVariantId,
-            id,
-            variant.size,
-            variant.color,
-            Number(variant.inventory),
-            variant.sku || null,
-          ]
-        );
-
-        await inventoryHistory.record(pool, {
-          productId: id,
-          variantId: addedVariantId,
-          previous: 0,
-          next: Number(variant.inventory),
-          reason: "New size/colour added with opening stock",
-          source: "initial_stock",
-          referenceType: "product",
-          referenceId: id,
-          actorId: actor?.id || null,
-          dedupeKey: `initial_stock:${addedVariantId}`,
-        });
+        additions.push({ ...variant, id: randomUUID() });
       }
+    }
+
+    const updateOne = async ({ existing, variant }) => {
+      await pool.execute(
+        `
+          UPDATE product_variants SET
+            size = ?,
+            color = ?,
+            inventory = ?,
+            sku = ?,
+            updated_at = UTC_TIMESTAMP(6)
+          WHERE id = ? AND product_id = ?
+        `,
+        [
+          variant.size,
+          variant.color,
+          Number(variant.inventory),
+          variant.sku || null,
+          existing.id,
+          id,
+        ]
+      );
+      // The row was just set to this exact number, so the change is known without a second read.
+      track(existing.id, existing.inventory, Number(variant.inventory), "Stock edited by admin", "admin_edit");
+    };
+
+    // Renamed sizes/colours are saved in the order given (one may free the name another takes).
+    const renamed = updates.some(
+      ({ existing, variant }) =>
+        String(existing.size) !== String(variant.size) || String(existing.color) !== String(variant.color)
+    );
+    if (renamed) for (const update of updates) await updateOne(update);
+    else await Promise.all(updates.map(updateOne));
+
+    await insertVariants(pool, id, additions);
+    for (const added of additions) {
+      track(
+        added.id,
+        0,
+        Number(added.inventory),
+        "New size/colour added with opening stock",
+        "initial_stock",
+        `initial_stock:${added.id}`
+      );
     }
 
     // Delete omitted variants only if no order references them.
-    for (const existing of existingVariants) {
-      if (processedIds.has(String(existing.id))) {
-        continue;
-      }
+    await Promise.all(
+      existingVariants
+        .filter((existing) => !processedIds.has(String(existing.id)))
+        .map(async (existing) => {
+          const [orderRows] = await pool.execute(
+            `
+              SELECT 1
+              FROM order_items
+              WHERE variant_id = ?
+              LIMIT 1
+            `,
+            [existing.id]
+          );
+          if (orderRows.length > 0) return;
 
-      const [orderRows] = await pool.execute(
-        `
-          SELECT 1
-          FROM order_items
-          WHERE variant_id = ?
-          LIMIT 1
-        `,
-        [existing.id]
-      );
+          await pool.execute(
+            `
+              DELETE FROM product_variants
+              WHERE id = ? AND product_id = ?
+            `,
+            [existing.id, id]
+          );
+          track(existing.id, existing.inventory, 0, "Size/colour removed from the product", "admin_edit");
+        })
+    );
 
-      if (orderRows.length === 0) {
-        await pool.execute(
-          `
-            DELETE FROM product_variants
-            WHERE id = ? AND product_id = ?
-          `,
-          [existing.id, id]
-        );
+    await Promise.all(history.map((entry) => inventoryHistory.record(pool, entry)));
+  };
 
-        await inventoryHistory.record(pool, {
-          productId: id,
-          variantId: existing.id,
-          previous: existing.inventory,
-          next: 0,
-          reason: "Size/colour removed from the product",
-          source: "admin_edit",
-          referenceType: "product",
-          referenceId: id,
-          actorId: actor?.id || null,
-        });
-      }
-    }
-  }
+  await Promise.all([saveImages(), saveVariants()]);
 
   // Total stock = sum of variant stock, recalculated on the server every save.
   await inventoryHistory.syncProductStock(pool, id);
 
-  if (actor) {
-    const afterSnapshot = await productSnapshot(pool, id);
-    const diff = changedFields(beforeSnapshot, afterSnapshot);
+  const writeAudit = async () => {
+    if (!actor) return;
+    const diff = changedFields(beforeSnapshot, await productSnapshot(pool, id));
+    if (!diff.changed && files.length === 0 && parsedVariants === null) return;
+    await audit.record({
+      actor,
+      action: "product.update",
+      resourceType: "product",
+      resourceId: id,
+      before: diff.before,
+      after: {
+        ...diff.after,
+        ...(files.length > 0 ? { imagesReplaced: files.length } : {}),
+        ...(parsedVariants !== null ? { variantsSubmitted: parsedVariants.length } : {}),
+      },
+    });
+  };
 
-    if (diff.changed || files.length > 0 || parsedVariants !== null) {
-      await audit.record({
-        actor,
-        action: "product.update",
-        resourceType: "product",
-        resourceId: id,
-        before: diff.before,
-        after: {
-          ...diff.after,
-          ...(files.length > 0 ? { imagesReplaced: files.length } : {}),
-          ...(parsedVariants !== null ? { variantsSubmitted: parsedVariants.length } : {}),
-        },
-      });
-    }
-  }
-
-  return getProductBySlug(finalSlug, { memberDrop: isDrop });
+  const [updated] = await Promise.all([
+    getProductBySlug(finalSlug, { memberDrop: isDrop }),
+    writeAudit(),
+  ]);
+  return updated;
 };
 
 
@@ -995,118 +897,53 @@ const updateProduct = async (id, product, files = [], actor = null) => {
 const deleteProduct = async (id, actor = null) => {
   const pool = await poolPromise;
 
-  const beforeSnapshot = actor ? await productSnapshot(pool, id) : null;
-
-  // ==========================================
-  // CHECK PRODUCT
-  // ==========================================
-
-  const [productRows] = await pool.execute(
-    `
-      SELECT id
-      FROM products
-      WHERE id = ?
-      LIMIT 1
-    `,
-    [id]
-  );
+  const [beforeSnapshot, [productRows], [orderVariantRows], [imageRows]] = await Promise.all([
+    actor ? productSnapshot(pool, id) : null,
+    pool.execute(
+      `
+        SELECT id
+        FROM products
+        WHERE id = ?
+        LIMIT 1
+      `,
+      [id]
+    ),
+    pool.execute(
+      `
+        SELECT pv.id
+        FROM product_variants pv
+        INNER JOIN order_items oi
+          ON oi.variant_id = pv.id
+        WHERE pv.product_id = ?
+        LIMIT 1
+      `,
+      [id]
+    ),
+    pool.execute(
+      `
+        SELECT image_url
+        FROM product_images
+        WHERE product_id = ?
+      `,
+      [id]
+    ),
+  ]);
 
   if (productRows.length === 0) {
     throw new Error("Product not found.");
   }
 
-  // ==========================================
-  // CHECK IF VARIANTS ARE USED IN ORDERS
-  // ==========================================
-
-  const [orderVariantRows] = await pool.execute(
-    `
-      SELECT pv.id
-      FROM product_variants pv
-      INNER JOIN order_items oi
-        ON oi.variant_id = pv.id
-      WHERE pv.product_id = ?
-      LIMIT 1
-    `,
-    [id]
-  );
-
+  // Never delete a product whose variants are used in an order.
   if (orderVariantRows.length > 0) {
     throw new Error(
       "This product cannot be deleted because one or more of its variants are already used in an order."
     );
   }
 
-  // ==========================================
-  // GET PRODUCT IMAGES
-  // ==========================================
-
-  const [imageRows] = await pool.execute(
-    `
-      SELECT image_url
-      FROM product_images
-      WHERE product_id = ?
-    `,
-    [id]
-  );
-
-  // ==========================================
-  // DELETE IMAGES FROM CLOUDINARY
-  // ==========================================
-
-  for (const image of imageRows) {
-    try {
-      const url = image.image_url;
-
-      const uploadIndex = url.indexOf("/upload/");
-
-      if (uploadIndex !== -1) {
-        let publicId = url.substring(uploadIndex + 8);
-
-        publicId = publicId.replace(/^v\d+\//, "");
-
-        publicId = publicId.substring(
-          0,
-          publicId.lastIndexOf(".")
-        );
-
-        await deleteProductImage(publicId);
-      }
-    } catch (error) {
-      console.error(
-        "Cloudinary image delete failed:",
-        describeError(error)
-      );
-    }
-  }
-
-  // ==========================================
-  // DELETE VARIANTS
-  // ==========================================
-
-  await pool.execute(
-    `
-      DELETE FROM product_variants
-      WHERE product_id = ?
-    `,
-    [id]
-  );
-
-  // ==========================================
-  // DELETE IMAGE RECORDS
-  // ==========================================
-
-  await pool.execute(
-    `
-      DELETE FROM product_images
-      WHERE product_id = ?
-    `,
-    [id]
-  );
-
-  // ==========================================
-  // DELETE PRODUCT
-  // ==========================================
+  await Promise.all([
+    pool.execute("DELETE FROM product_variants WHERE product_id = ?", [id]),
+    pool.execute("DELETE FROM product_images WHERE product_id = ?", [id]),
+  ]);
 
   await pool.execute(
     `
@@ -1115,6 +952,8 @@ const deleteProduct = async (id, actor = null) => {
     `,
     [id]
   );
+
+  removeCloudImages(imageRows.map((image) => cloudinaryPublicId(image.image_url)));
 
   if (actor) {
     await audit.record({
