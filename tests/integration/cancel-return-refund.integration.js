@@ -84,10 +84,17 @@ global.fetch = async (url, options = {}) => {
 const mails = [];
 const mailer = require(path.join(root, "config", "mailer.js"));
 mailer.transporter.sendMail = async (m) => {
+  if (mailDelayMs) await new Promise((r) => setTimeout(r, mailDelayMs));
   mails.push(m);
   return {};
 };
+let mailDelayMs = 0;
 const mailsTo = (subjectPart) => mails.filter((m) => m.subject.includes(subjectPart));
+// Cancellation e-mails are sent after the answer, so give them a moment to arrive.
+const mailArrives = async (subjectPart) => {
+  for (let i = 0; i < 100 && mailsTo(subjectPart).length === 0; i += 1) await new Promise((r) => setTimeout(r, 50));
+  return mailsTo(subjectPart);
+};
 
 // ---------------------------------------------------------------- tiny runner
 const results = [];
@@ -257,11 +264,31 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
     assert.equal(c.refund_status, "not_applicable");
     assert.equal(c.whole_order, 1);
     assert.equal(c.initiated_by, "customer");
-    assert.equal(mailsTo("was cancelled").length, 1);
+    assert.equal((await mailArrives("was cancelled")).length, 1);
     // again: blocked, nothing changes
     assert.equal((await cancelAs(ids.c1, o.id, { reasonCode: "changed_mind" })).status, 409);
     assert.deepEqual(await stock(), before);
-    assert.equal(mailsTo("was cancelled").length, 1);
+    assert.equal((await mailArrives("was cancelled")).length, 1);
+  });
+
+  await check("a slow mail server does not hold up the cancellation; both e-mails still arrive, in order", async () => {
+    await reset();
+    const o = await makeOrder({ lines: [{ variant: "v1", qty: 1, price: 300 }] });
+    mails.length = 0;
+    mailDelayMs = 1500;
+    try {
+      const started = Date.now();
+      const r = await cancelAs(ids.c1, o.id, { reasonCode: "changed_mind" });
+      const took = Date.now() - started;
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      assert.ok(took < 1200, `took ${took}ms`);
+      assert.equal(razorpayRefundsFor(o.paymentId).length, 1);
+      assert.equal((await one("SELECT payment_status p FROM orders WHERE id=?", [o.id])).p, "Refunded", "the refund itself is finished before the answer");
+      await mailArrives("is complete");
+      assert.deepEqual(mails.map((m) => (m.subject.includes("was cancelled") ? "cancelled" : "refund")), ["cancelled", "refund"]);
+    } finally {
+      mailDelayMs = 0;
+    }
   });
 
   await check("2. prepaid order cancelled before dispatch: full refund incl. shipping via Razorpay, keyed, Refunded", async () => {
@@ -280,8 +307,8 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
     assert.deepEqual([c.refund_status, Number(c.refund_amount), c.refund_id], ["completed", o.total, refunds[0].id]);
     const order = await one("SELECT status, payment_status FROM orders WHERE id=?", [o.id]);
     assert.deepEqual([order.status, order.payment_status], ["Cancelled", "Refunded"]);
-    assert.equal(mailsTo("is complete").length, 1);
-    assert.equal(mailsTo("was cancelled").length, 1);
+    assert.equal((await mailArrives("is complete")).length, 1);
+    assert.equal((await mailArrives("was cancelled")).length, 1);
   });
 
   await check("3. partial cancellation: refund = the item's share only, one piece restocked, rest of the order kept", async () => {
@@ -362,7 +389,7 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
     assert.match(audit.reason, /out_of_stock/);
     const c = await one("SELECT initiated_by, actor_id FROM order_cancellations WHERE order_id=?", [o.id]);
     assert.deepEqual([c.initiated_by, c.actor_id], ["admin", ids.admin]);
-    assert.equal(mailsTo("was cancelled").length, 1);
+    assert.equal((await mailArrives("was cancelled")).length, 1);
     assert.equal((await api("POST", `/api/orders/admin/${o.id}/cancel`, { as: ids.c1, body: { reasonCode: "out_of_stock" } })).status, 403);
   });
 
@@ -375,7 +402,7 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
     const c = await one("SELECT id, refund_status, refund_id FROM order_cancellations WHERE order_id=?", [o.id]);
     assert.equal(c.refund_status, "processing", "accepting the API call is not completion");
     assert.equal((await one("SELECT payment_status FROM orders WHERE id=?", [o.id])).payment_status, "Refund Pending");
-    assert.equal(mailsTo("has started").length, 1);
+    assert.equal((await mailArrives("has started")).length, 1);
     assert.equal(mailsTo("is complete").length, 0);
 
     // bad signature is refused
@@ -388,7 +415,7 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
     assert.deepEqual([first.json.matched, first.json.changed], [true, true]);
     assert.equal((await one("SELECT refund_status FROM order_cancellations WHERE id=?", [c.id])).refund_status, "completed");
     assert.equal((await one("SELECT payment_status FROM orders WHERE id=?", [o.id])).payment_status, "Refunded");
-    assert.equal(mailsTo("is complete").length, 1);
+    assert.equal((await mailArrives("is complete")).length, 1);
 
     const again = await webhook("refund.processed", hook);
     assert.deepEqual([again.json.matched, again.json.changed], [true, false]);
@@ -410,7 +437,7 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
     assert.equal(c.refund_status, "failed");
     assert.ok(c.refund_error);
     assert.equal(razorpayRefundsFor(o.paymentId).length, 0);
-    assert.equal(mailsTo("fixing your refund").length, 1);
+    assert.equal((await mailArrives("fixing your refund")).length, 1);
     assert.equal((await one("SELECT status FROM orders WHERE id=?", [o.id])).status, "Cancelled", "the cancellation itself stands");
 
     // retry through the admin button that already existed

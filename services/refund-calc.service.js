@@ -217,60 +217,65 @@ const loadCommitments = async (executor, orderId, lines) => {
     refundedPaise: 0,
   };
 
-  try {
-    const [cancelled] = await executor.execute(
-      `
-        SELECT i.order_item_id, SUM(i.quantity) AS quantity
-        FROM order_cancellation_items i
-        INNER JOIN order_cancellations c ON c.id = i.cancellation_id
-        WHERE c.order_id = ?
-        GROUP BY i.order_item_id
-      `,
-      [orderId]
-    );
-    for (const row of cancelled) result.cancelledByLine.set(String(row.order_item_id), Number(row.quantity));
-
-    const [cancelRefunds] = await executor.execute(
-      `SELECT refund_amount FROM order_cancellations
-       WHERE order_id = ? AND refund_status IN (${COUNTED_REFUND.map(() => "?").join(", ")})`,
-      [orderId, ...COUNTED_REFUND]
-    );
-    for (const row of cancelRefunds) result.refundedPaise += toPaise(row.refund_amount);
-  } catch (error) {
-    if (!isMissingTable(error)) throw error;
-  }
-
-  try {
-    const [returns] = await executor.execute(
-      `SELECT id, status, refund_status, refund_amount, created_at
-       FROM return_requests WHERE order_id = ? AND status <> 'Rejected'
-       ORDER BY created_at ASC, id ASC`,
-      [orderId]
-    );
-    if (returns.length > 0) {
-      const marks = returns.map(() => "?").join(", ");
-      const [rows] = await executor.execute(
-        `SELECT return_id, order_item_id, quantity FROM return_request_items WHERE return_id IN (${marks})`,
-        returns.map((r) => r.id)
+  const cancellations = async () => {
+    try {
+      const [cancelled] = await executor.execute(
+        `
+          SELECT i.order_item_id, SUM(i.quantity) AS quantity
+          FROM order_cancellation_items i
+          INNER JOIN order_cancellations c ON c.id = i.cancellation_id
+          WHERE c.order_id = ?
+          GROUP BY i.order_item_id
+        `,
+        [orderId]
       );
-      const byReturn = new Map();
-      for (const row of rows) {
-        if (!byReturn.has(row.return_id)) byReturn.set(row.return_id, new Map());
-        byReturn.get(row.return_id).set(String(row.order_item_id), Number(row.quantity));
-      }
-      for (const ret of returns) {
-        // A return saved before item selection existed meant "everything".
-        const units =
-          byReturn.get(ret.id) ||
-          new Map((lines || []).map((line) => [String(line.id), Number(line.quantity)]));
-        result.returns.push({ id: ret.id, createdAt: ret.created_at, status: ret.status, units });
-        if (COUNTED_REFUND.includes(ret.refund_status)) result.refundedPaise += toPaise(ret.refund_amount);
-      }
-    }
-  } catch (error) {
-    if (!isMissingTable(error)) throw error;
-  }
+      for (const row of cancelled) result.cancelledByLine.set(String(row.order_item_id), Number(row.quantity));
 
+      const [cancelRefunds] = await executor.execute(
+        `SELECT refund_amount FROM order_cancellations
+         WHERE order_id = ? AND refund_status IN (${COUNTED_REFUND.map(() => "?").join(", ")})`,
+        [orderId, ...COUNTED_REFUND]
+      );
+      for (const row of cancelRefunds) result.refundedPaise += toPaise(row.refund_amount);
+    } catch (error) {
+      if (!isMissingTable(error)) throw error;
+    }
+  };
+
+  const returnRequests = async () => {
+    try {
+      const [returns] = await executor.execute(
+        `SELECT id, status, refund_status, refund_amount, created_at
+         FROM return_requests WHERE order_id = ? AND status <> 'Rejected'
+         ORDER BY created_at ASC, id ASC`,
+        [orderId]
+      );
+      if (returns.length > 0) {
+        const marks = returns.map(() => "?").join(", ");
+        const [rows] = await executor.execute(
+          `SELECT return_id, order_item_id, quantity FROM return_request_items WHERE return_id IN (${marks})`,
+          returns.map((r) => r.id)
+        );
+        const byReturn = new Map();
+        for (const row of rows) {
+          if (!byReturn.has(row.return_id)) byReturn.set(row.return_id, new Map());
+          byReturn.get(row.return_id).set(String(row.order_item_id), Number(row.quantity));
+        }
+        for (const ret of returns) {
+          // A return saved before item selection existed meant "everything".
+          const units =
+            byReturn.get(ret.id) ||
+            new Map((lines || []).map((line) => [String(line.id), Number(line.quantity)]));
+          result.returns.push({ id: ret.id, createdAt: ret.created_at, status: ret.status, units });
+          if (COUNTED_REFUND.includes(ret.refund_status)) result.refundedPaise += toPaise(ret.refund_amount);
+        }
+      }
+    } catch (error) {
+      if (!isMissingTable(error)) throw error;
+    }
+  };
+
+  await Promise.all([cancellations(), returnRequests()]);
   return result;
 };
 

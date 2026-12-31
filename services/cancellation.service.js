@@ -290,12 +290,17 @@ const getOptions = async ({ orderId, ownerUserId, isAdmin }) => {
   const pool = await poolPromise;
   const order = await loadOrder(pool, orderId, ownerUserId);
   const verdict = eligibility(order, isAdmin);
-  const ready = await engineAvailable(pool);
-  const lines = await loadLines(pool, order.id);
+  // Independent reads go together: each one is a long round trip to the database.
+  const [ready, lines, pastCancellations, advance] = await Promise.all([
+    engineAvailable(pool),
+    loadLines(pool, order.id),
+    historyFor(pool, order.id),
+    advanceAmountOf(pool, order),
+  ]);
   const commitments = await calc.loadCommitments(pool, order.id, lines);
   const rows = availability(lines, commitments);
 
-  const history = (await historyFor(pool, order.id)).map((h) => ({
+  const history = pastCancellations.map((h) => ({
     id: h.id,
     by: h.initiated_by,
     reason: reasons.label([...reasons.CUSTOMER_CANCEL_REASONS, ...reasons.ADMIN_CANCEL_REASONS], h.reason_code),
@@ -314,7 +319,6 @@ const getOptions = async ({ orderId, ownerUserId, isAdmin }) => {
 
   const anyLeft = rows.some((row) => row.available > 0);
   const eligible = verdict.ok && anyLeft;
-  const advance = await advanceAmountOf(pool, order);
 
   return {
     eligible,
@@ -512,7 +516,8 @@ const cancel = async ({ orderId, actor, isAdmin, ownerUserId, reasonCode, note, 
     };
   });
 
-  await audit.record({
+  // The cancellation is committed. The audit entry is written while the refund runs.
+  const audited = audit.record({
     actor,
     action: "order.cancel",
     resourceType: "order",
@@ -528,7 +533,9 @@ const cancel = async ({ orderId, actor, isAdmin, ownerUserId, reasonCode, note, 
     dedupeKey: `order.cancel:${cancellationId}`,
   });
 
-  await notifications.notifyUser({
+  // Not awaited: the mail server must not keep the person waiting. notifyUser never throws and
+  // logs a failed message itself.
+  const confirmationSent = notifications.notifyUser({
     userId: made.order.user_id,
     dedupeKey: `cancel-confirmed:${cancellationId}`,
     template: "cancellation_confirmed",
@@ -550,8 +557,9 @@ const cancel = async ({ orderId, actor, isAdmin, ownerUserId, reasonCode, note, 
       amount: calc.rupees(made.amountPaise),
     });
     refundStatus = outcome.status || refundStatus;
-    await afterRefundChange(cancellationId);
+    await afterRefundChange(cancellationId, { emailAfter: confirmationSent });
   }
+  await audited;
 
   return {
     id: cancellationId,
@@ -568,7 +576,9 @@ const cancel = async ({ orderId, actor, isAdmin, ownerUserId, reasonCode, note, 
 // The order's payment status follows its refunds (see payment-state.service).
 const syncOrderPayment = paymentState.syncOrderPayment;
 
-const afterRefundChange = async (cancellationId) => {
+// `emailAfter` (a promise): do not wait for the e-mail; send it in the background once that
+// promise settles, so the customer still gets the messages in order.
+const afterRefundChange = async (cancellationId, { emailAfter } = {}) => {
   try {
     const pool = await poolPromise;
     const [rows] = await pool.execute(
@@ -577,18 +587,22 @@ const afterRefundChange = async (cancellationId) => {
     );
     const row = rows[0];
     if (!row) return;
-    await syncOrderPayment(pool, row.order_id);
-
-    const [orders] = await pool.execute("SELECT order_number FROM orders WHERE id = ? LIMIT 1", [row.order_id]);
+    const [[orders]] = await Promise.all([
+      pool.execute("SELECT order_number FROM orders WHERE id = ? LIMIT 1", [row.order_id]),
+      syncOrderPayment(pool, row.order_id),
+    ]);
     const data = { orderNumber: orders[0]?.order_number, amount: Number(row.refund_amount || 0) };
     const template = { processing: "refund_initiated", completed: "refund_completed", failed: "refund_failed" }[row.refund_status];
     if (template) {
-      await notifications.notifyUser({
-        userId: row.user_id,
-        dedupeKey: `${template}:c:${cancellationId}`,
-        template,
-        data,
-      });
+      const notify = () =>
+        notifications.notifyUser({
+          userId: row.user_id,
+          dedupeKey: `${template}:c:${cancellationId}`,
+          template,
+          data,
+        });
+      if (emailAfter) emailAfter.then(notify, notify);
+      else await notify();
     }
   } catch (error) {
     console.error("afterRefundChange (cancellation) failed:", error.code || error.message);
@@ -616,7 +630,7 @@ const retryRefund = async ({ id, actor }) => {
     order: orders[0],
     amount: Number(row.refund_amount),
   });
-  await afterRefundChange(id);
+  await afterRefundChange(id, { emailAfter: Promise.resolve() });
 
   await audit.record({
     actor,
