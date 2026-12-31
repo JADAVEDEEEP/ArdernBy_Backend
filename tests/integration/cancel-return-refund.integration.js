@@ -173,7 +173,7 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
   // The real shop tables use utf8mb4_unicode_ci while the tables the migrations create got the server
   // default (utf8mb4_0900_ai_ci). Reproduce that mix so cross-table comparisons are really exercised.
   const shopTables = new Set((await q("SELECT table_name AS t FROM information_schema.tables WHERE table_schema = DATABASE()")).map((r) => r.t));
-  for (const file of ["admin_controls_phase1.sql", "admin_controls_phase2_return_items.sql", "admin_controls_phase3_cancel_return_refund.sql"]) {
+  for (const file of ["admin_controls_phase1.sql", "admin_controls_phase2_return_items.sql", "admin_controls_phase3_cancel_return_refund.sql", "cod_refund_payout_phase2.sql", "seller_fault_refund_phase3.sql"]) {
     await db.query(fs.readFileSync(path.join(root, "scripts", "sql", file), "utf8"));
   }
   for (const row of await q("SELECT table_name AS t FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'")) {
@@ -512,6 +512,7 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
   const returnDelivered = (over = {}) => makeOrder({ status: "Delivered", ...over });
   const requestReturn = (as, orderId, items, extra = {}) =>
     api("POST", "/api/returns", { as, body: { orderId, reasonCode: "wrong_size", description: "It is too small for me", items, ...extra } });
+  const UPI = { upiId: "customer@okbank" }; // a cash-on-delivery return must say where the money goes
   const adminReturn = (id) => api("GET", `/api/admin/returns/${id}`, { as: ids.admin });
   const step = (id, action, body = {}) => {
     const map = {
@@ -647,7 +648,11 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
     // a deduction needs a reason and can only reduce
     assert.equal((await step(id, "refund", { deduction: 50 })).status, 400);
     assert.equal((await step(id, "refund", { deduction: 5000, deductionReason: "Return pickup fee" })).status, 400);
-    const paid = await step(id, "refund", { deduction: 60, deductionReason: "Damage to the cap" , amount: 999999 /* ignored */ });
+    // "damaged" counts as the seller's fault, so nothing may be deducted until an admin says otherwise
+    const refused = await step(id, "refund", { deduction: 60, deductionReason: "Damage to the cap" });
+    assert.deepEqual([refused.status, refused.json.code], [400, "DEDUCTION_NOT_ALLOWED"]);
+    assert.equal(razorpayRefundsFor(o.paymentId).length, 0, "a refused refund pays nothing");
+    const paid = await step(id, "refund", { sellerFault: false, deduction: 60, deductionReason: "Damage to the cap" , amount: 999999 /* ignored */ });
     assert.equal(paid.status, 200, JSON.stringify(paid.json));
     assert.equal(paid.json.return.amount, 1200, "1260 calculated - 60 deduction; the amount the browser sent is ignored");
     const refunds = razorpayRefundsFor(o.paymentId);
@@ -702,10 +707,11 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
     assert.ok(r.refund.error);
     assert.equal(razorpayRefundsFor(o.paymentId).length, 0);
     assert.equal(mailsTo("fixing your return refund").length, 1);
-    // the customer never sees 'failed'
+    // the customer is told plainly that it could not be sent yet, but never the raw bank / Razorpay error
     const view = await api("GET", `/api/returns/order/${o.id}`, { as: ids.c1 });
     assert.equal(view.json.request.refund.state, "in_progress");
-    assert.ok(!/failed|razorpay|error/i.test(JSON.stringify(view.json.request)));
+    assert.equal(view.json.request.tracking.outcome, "refund_failed");
+    assert.ok(!/enough balance|BAD_REQUEST|refund_error/i.test(JSON.stringify(view.json.request)), "no internal error text");
 
     rz.mode = "pending";
     const retry = await step(id, "retry");
@@ -728,7 +734,9 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
   await check("16. COD return: no Razorpay call; manual refund needs a method + reference and records who/how; completes the return", async () => {
     await reset();
     const o = await returnDelivered({ method: "cod", payment: "Paid", lines: [{ variant: "v1", qty: 1, price: 1500 }] });
-    const id = (await requestReturn(ids.c1, o.id, [{ orderItemId: o.itemIds[0], quantity: 1 }])).json.return.id;
+    const noUpi = await requestReturn(ids.c1, o.id, [{ orderItemId: o.itemIds[0], quantity: 1 }]);
+    assert.deepEqual([noUpi.status, noUpi.json.code], [400, "UPI_REQUIRED"], "a COD return needs a UPI ID");
+    const id = (await requestReturn(ids.c1, o.id, [{ orderItemId: o.itemIds[0], quantity: 1 }], UPI)).json.return.id;
     await step(id, "approve");
     await step(id, "received");
     await step(id, "inspect", { inspections: [okInspection(o.itemIds[0])] });
@@ -745,6 +753,21 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
     assert.equal(who.refund_processed_by, ids.admin);
     assert.equal(Number(who.refund_amount), 1575);
     assert.equal((await step(id, "refund", { method: "upi", reference: "UPI again" })).status, 409, "no second manual refund");
+  });
+
+  await check("seller's fault on a COD order with shipping: shipping comes back too, once, and is recorded", async () => {
+    await reset();
+    const o = await returnDelivered({ method: "cod", payment: "Paid", lines: [{ variant: "v1", qty: 1, price: 500 }] });
+    assert.equal(o.total, 604, "500 + 25 GST + 79 shipping");
+    const id = (await requestReturn(ids.c1, o.id, [{ orderItemId: o.itemIds[0], quantity: 1 }], { ...UPI, reasonCode: "damaged" })).json.return.id;
+    await step(id, "approve");
+    await step(id, "received");
+    await step(id, "inspect", { inspections: [okInspection(o.itemIds[0])] });
+    const paid = await step(id, "refund", { method: "upi", reference: "UPI 99887766" });
+    assert.equal(paid.status, 200, JSON.stringify(paid.json));
+    const row = await one("SELECT refund_amount a, refund_shipping s, refund_seller_fault f FROM return_requests WHERE id=?", [id]);
+    assert.deepEqual([Number(row.a), Number(row.s), Number(row.f)], [604, 79, 1]);
+    assert.equal((await step(id, "refund", { method: "upi", reference: "UPI 99887766" })).status, 409, "not paid twice");
   });
 
   await check("a return where nothing is refundable finishes without any refund; the customer is told", async () => {
@@ -769,7 +792,7 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
     await reset();
     const o = await returnDelivered({ method: "cod", payment: "Paid", lines: [{ variant: "v1", qty: 1, price: 1500 }] });
     const before = await stock();
-    const id = (await requestReturn(ids.c1, o.id, [{ orderItemId: o.itemIds[0], quantity: 1 }])).json.return.id;
+    const id = (await requestReturn(ids.c1, o.id, [{ orderItemId: o.itemIds[0], quantity: 1 }], UPI)).json.return.id;
     mails.length = 0;
     assert.equal((await step(id, "reject", { reason: "no" })).status, 400);
     assert.equal((await step(id, "reject")).status, 200);
@@ -779,7 +802,7 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
     const view = await api("GET", `/api/returns/order/${o.id}`, { as: ids.c1 });
     assert.equal(view.json.request.customerStatus, "Rejected");
     assert.equal(view.json.eligible, true, "a rejected request frees the units for a new request");
-    assert.equal((await requestReturn(ids.c1, o.id, [{ orderItemId: o.itemIds[0], quantity: 1 }])).status, 201);
+    assert.equal((await requestReturn(ids.c1, o.id, [{ orderItemId: o.itemIds[0], quantity: 1 }], UPI)).status, 201);
   });
 
   await check("returned + cancelled units share one budget: a line cannot be cancelled and returned beyond what was bought", async () => {
@@ -864,7 +887,7 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
   await check("A4. COD returns: each manual payout shows Partially Refunded; when everything collected is paid back the order is Refunded and Returned", async () => {
     await reset();
     const cod = await returnDelivered({ method: "cod", payment: "Paid", lines: [{ variant: "v1", qty: 1, price: 900 }, { variant: "v2", qty: 1, price: 200 }] });
-    const r = await requestReturn(ids.c1, cod.id, [{ orderItemId: cod.itemIds[0], quantity: 1 }]);
+    const r = await requestReturn(ids.c1, cod.id, [{ orderItemId: cod.itemIds[0], quantity: 1 }], UPI);
     const id = r.json.return.id;
     assert.equal((await step(id, "approve")).status, 200);
     assert.equal((await step(id, "received")).status, 200);
@@ -873,7 +896,7 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
     assert.equal(refund.status, 200, JSON.stringify(refund.json));
     assert.deepEqual(Object.values(await payStatus(cod.id)), ["Delivered", "Partially Refunded"]);
     // the rest of the same COD order can still be returned and refunded by hand
-    const rest = await requestReturn(ids.c1, cod.id, [{ orderItemId: cod.itemIds[1], quantity: 1 }]);
+    const rest = await requestReturn(ids.c1, cod.id, [{ orderItemId: cod.itemIds[1], quantity: 1 }], UPI);
     assert.equal(rest.status, 201, JSON.stringify(rest.json));
     const rid = rest.json.return.id;
     assert.equal((await step(rid, "approve")).status, 200);
@@ -973,7 +996,7 @@ const razorpayRefundsFor = (paymentId) => rz.refunds.filter((r) => r.payment_id 
     await api("PATCH", `/api/orders/admin/${o.id}/status`, { as: ids.admin, body: { status: "Delivered" } });
     const again = await one("SELECT TIMESTAMPDIFF(HOUR, delivered_at, UTC_TIMESTAMP(6)) h FROM order_delivery_log WHERE order_id=?", [o.id]);
     assert.ok(Number(again.h) >= 71, "still about 3 days ago");
-    assert.equal((await requestReturn(ids.c1, o.id, [{ orderItemId: o.itemIds[0], quantity: 1 }])).status, 201);
+    assert.equal((await requestReturn(ids.c1, o.id, [{ orderItemId: o.itemIds[0], quantity: 1 }], UPI)).status, 201);
   });
 
   // ---- the original ("Cancellation Requested") flow versus the new one ----------------
