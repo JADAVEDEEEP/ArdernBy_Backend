@@ -51,6 +51,12 @@ function createFakeDb() {
         const cart = db.carts.find((c) => c.id === i.cart_id);
         return i.id === p[0] && cart && cart.user_id === p[1];
       })],
+    // addCartItem: this user's existing line for the variant.
+    [/from cart_items ci inner join carts c .*where c\.user_id = \? and ci\.product_id = \? and ci\.variant_id = \?/, (p) =>
+      db.cart_items.filter((i) => {
+        const cart = db.carts.find((c) => c.id === i.cart_id);
+        return cart && cart.user_id === p[0] && i.product_id === p[1] && i.variant_id === p[2];
+      })],
     [/from product_images where product_id = \?/, () => []],
     [/^insert into cart_items/, (p) => {
       db.cart_items.push({

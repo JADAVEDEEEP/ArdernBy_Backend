@@ -218,3 +218,30 @@ test("removing a coupon resets it to null", async () => {
   await callController(cartController.updateCartCoupon, { user: A, body: { coupon_code: null } });
   assert.equal(db.carts[0].coupon_code, null);
 });
+
+test("adding to the bag waits for the far-away database at most five times in a row", async () => {
+  // Queries that overlap count as one wait. Counted, not timed, so a busy machine cannot fail it.
+  let running = 0;
+  let waits = 0;
+  const original = pool.execute;
+  pool.execute = async (...args) => {
+    if (running === 0) waits += 1;
+    running += 1;
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return await original.apply(pool, args);
+    } finally {
+      running -= 1;
+    }
+  };
+  try {
+    await add(A, "v1", 1); // creates the cart
+    waits = 0;
+    const res = await add(A, "v3", 1);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.items.length, 2, "the answer carries the updated bag");
+    assert.ok(waits <= 5, `waited ${waits} times`);
+  } finally {
+    pool.execute = original;
+  }
+});

@@ -107,8 +107,11 @@ const getCart = async (userId) => {
     };
   }
 
-  const cart = cartRows[0];
+  return readCartItems(pool, cartRows[0]);
+};
 
+// The lines of a cart whose row is already loaded, in the shape getCart returns.
+const readCartItems = async (pool, cart) => {
   const [itemRows] = await pool.execute(
     `
      SELECT
@@ -236,91 +239,102 @@ const addCartItem = async (userId, item) => {
 
   const pool = await poolPromise;
 
-  // Find user's cart
-  const [cartRows] = await pool.execute(
-    `
-      SELECT id
-      FROM carts
-      WHERE user_id = ?
-      LIMIT 1
-    `,
-    [userId]
-  );
-
-  let cartId;
-
-  if (cartRows.length === 0) {
-    const newCart = await createCart(userId);
-    cartId = newCart.id;
-  } else {
-    cartId = cartRows[0].id;
-  }
-
-  // Get product
-  const [productRows] = await pool.execute(
-    `
-      SELECT
-        id,
-        name,
-        price,
-        mrp
-      FROM products
-      WHERE id = ?
-      LIMIT 1
-    `,
-    [product_id]
-  );
+  // The database is far from the API server, so every query is a long round trip. These reads do
+  // not depend on each other: run them together. The checks below keep their original order.
+  const [[cartRows], [productRows], dropCheck, [variantRows], [existingItemRows], [imageRows]] =
+    await Promise.all([
+      pool.execute(
+        `
+          SELECT
+            id,
+            user_id,
+            coupon_code,
+            created_at,
+            updated_at
+          FROM carts
+          WHERE user_id = ?
+          LIMIT 1
+        `,
+        [userId]
+      ),
+      pool.execute(
+        `
+          SELECT
+            id,
+            name,
+            price,
+            mrp
+          FROM products
+          WHERE id = ?
+          LIMIT 1
+        `,
+        [product_id]
+      ),
+      // A Featured Drop that is not live is "not found". Held back until the product check has run.
+      dropService.assertCanAddToCart(pool, product_id).then(
+        () => null,
+        (error) => error
+      ),
+      pool.execute(
+        `
+          SELECT
+            id,
+            product_id,
+            size,
+            color,
+            inventory,
+            sku
+          FROM product_variants
+          WHERE id = ?
+            AND product_id = ?
+          LIMIT 1
+        `,
+        [variant_id, product_id]
+      ),
+      pool.execute(
+        `
+          SELECT
+            ci.id,
+            ci.quantity
+          FROM cart_items ci
+          INNER JOIN carts c
+            ON ci.cart_id = c.id
+          WHERE c.user_id = ?
+            AND ci.product_id = ?
+            AND ci.variant_id = ?
+          LIMIT 1
+        `,
+        [userId, product_id, variant_id]
+      ),
+      pool.execute(
+        `
+          SELECT image_url
+          FROM product_images
+          WHERE product_id = ?
+          ORDER BY
+            is_primary DESC,
+            sort_order ASC
+          LIMIT 1
+        `,
+        [product_id]
+      ),
+    ]);
 
   if (productRows.length === 0) {
     throw new Error("Product not found.");
   }
 
-  // A Featured Drop that is not live is "not found".
-  await dropService.assertCanAddToCart(pool, product_id);
-
-  const product = productRows[0];
-
-  // Get variant
-  const [variantRows] = await pool.execute(
-    `
-      SELECT
-        id,
-        product_id,
-        size,
-        color,
-        inventory,
-        sku
-      FROM product_variants
-      WHERE id = ?
-        AND product_id = ?
-      LIMIT 1
-    `,
-    [variant_id, product_id]
-  );
+  if (dropCheck) throw dropCheck;
 
   if (variantRows.length === 0) {
     throw new Error("Product variant not found.");
   }
 
+  const product = productRows[0];
   const variant = variantRows[0];
 
   // Check inventory
   assertVariantStock(variant, requestedQuantity);
-
-  // Check existing cart item
-  const [existingItemRows] = await pool.execute(
-    `
-      SELECT
-        id,
-        quantity
-      FROM cart_items
-      WHERE cart_id = ?
-        AND product_id = ?
-        AND variant_id = ?
-      LIMIT 1
-    `,
-    [cartId, product_id, variant_id]
-  );
 
   // If item already exists, increase quantity
   if (existingItemRows.length > 0) {
@@ -341,22 +355,11 @@ const addCartItem = async (userId, item) => {
       [newQuantity, existing.id]
     );
 
-    return getCart(userId);
+    return readCartItems(pool, cartRows[0]);
   }
 
-  // Get primary image
-  const [imageRows] = await pool.execute(
-    `
-      SELECT image_url
-      FROM product_images
-      WHERE product_id = ?
-      ORDER BY
-        is_primary DESC,
-        sort_order ASC
-      LIMIT 1
-    `,
-    [product_id]
-  );
+  const cart = cartRows[0] || (await createCart(userId));
+  const cartId = cart.id;
 
   const imageSnapshot =
     imageRows.length > 0
@@ -416,7 +419,7 @@ const addCartItem = async (userId, item) => {
     ]
   );
 
-  return getCart(userId);
+  return readCartItems(pool, cart);
 };
 
 // UPDATE CART ITEM
